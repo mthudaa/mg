@@ -105,15 +105,19 @@ install_docker() {
     # No workspace, user designs, or Git metadata are sent to the builder.
     local id pdks pending wrapper
     mkdir -p "$home/docker/bin"
-    local iid
-    iid=$(mktemp "$home/docker/image.XXXXXXXX")
-    tar -cf - scripts/container/{Dockerfile,requirements-pcells.txt} requirements-lock.txt scripts/{install_ihp,build_ihp_magic}.py |
-        docker buildx build --builder default --load --provenance=false --iidfile "$iid" \
+    # Buildx --iidfile can contain a config digest that the local engine
+    # cannot resolve. Load by tag, then pin the launcher's ID via the engine.
+    local inputs=(scripts/container/{Dockerfile,requirements-pcells.txt} requirements-lock.txt
+                  scripts/{install_ihp,build_ihp_magic}.py)
+    local runtime_key runtime_tag
+    runtime_key=$(sha256sum "${inputs[@]}" | sha256sum)
+    runtime_tag="mg-local:runtime-${runtime_key:0:16}"
+    tar -cf - "${inputs[@]}" |
+        docker buildx build --builder default --load --provenance=false --tag "$runtime_tag" \
             -f scripts/container/Dockerfile -
-    id=$(<"$iid")
-    unlink "$iid"
-    [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] || die 'Docker did not produce a local image'
-    docker tag "$id" "mg-local:runtime-${id:7:16}"
+    id=$(docker image inspect --format '{{.Id}}' "$runtime_tag") ||
+        die "Docker could not resolve the local image ID for $runtime_tag"
+    [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] || die "Invalid Docker image ID for $runtime_tag"
     pdks="$home/docker/pdks-$open_pdks-${id:7:16}"
     # Sibling LibreLane containers need paths visible to the host daemon.
     if [[ ! -d $pdks ]]; then

@@ -733,7 +733,7 @@
         "path": "tests/test_inductor.py"
       },
       {
-        "lines": 433,
+        "lines": 489,
         "path": "tests/test_installer.py"
       },
       {

@@ -184,6 +184,28 @@ outputs/regression/<cell>/logs/
 
 ## Container troubleshooting
 
+### Docker finishes building but reports `No such image: sha256:…`
+
+Older MG installers used the Buildx image ID file. Some Docker installations
+write a configuration digest there that the local engine cannot use to run
+the image. If installation stops at this step, the launcher is still missing
+and `mg doctor` may report `command not found`.
+
+From your MG checkout, update the installer and run it again. Keep the
+Docker build cache so that Buildx can reuse completed layers.
+
+```bash
+git pull --ff-only &&
+./install.sh docker &&
+export PATH="${MG_HOME:-$HOME/.mg}/docker/bin:$PATH" &&
+./install.sh docker --check &&
+mg doctor
+```
+
+The installer now loads the runtime under a tag and reads its local ID
+with `docker image inspect`. The launcher pins that ID after validation.
+A first installation may still need to download PDKs.
+
 ## Troubleshooting
 
 ### Common Issues:

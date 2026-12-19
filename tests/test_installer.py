@@ -413,6 +413,62 @@ class CompleteProfiles(unittest.TestCase):
                 self.assertIn("local Docker Engine", result.stderr)
             self.assertEqual(list(Path(tmp).iterdir()), [fake])
 
+    def test_runtime_uses_the_loaded_image_id(self):
+        """Buildx may report a config digest that the local image store cannot run."""
+        import os
+        import socket
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(tmp + "/engine.sock")
+            fake = Path(tmp) / "bin/docker"
+            fake.parent.mkdir()
+            fake.write_text("""#!/usr/bin/env bash
+set -eu
+case "$1 $2" in
+    'context inspect') echo "unix://$MG_HOME/engine.sock" ;;
+    'context show') echo default ;;
+    'info --format') echo 29 ;;
+    'buildx inspect') echo 'Driver: docker' ;;
+    'buildx build')
+        cat >/dev/null
+        while (( $# )); do
+            case "$1" in
+                --tag) echo "$2" > "$MG_HOME/tag" ;;
+                --iidfile) echo "$CONFIG_ID" > "$2" ;;
+            esac
+            shift
+        done ;;
+    'image inspect')
+        case "${!#}" in
+            ghcr.io/*) exit 0 ;;
+            mg-local:librelane-*) echo "$LANE_ID" ;;
+            *) [[ "${!#}" == "$(cat "$MG_HOME/tag")" ]] && echo "$LOCAL_ID" ;;
+        esac ;;
+    'run --rm') [[ " $* " == *" $LANE_ID "* || " $* " == *" $LOCAL_ID "* ]] ;;
+    *) echo "Unexpected Docker command: $*" >&2; exit 1 ;;
+esac
+""")
+            fake.chmod(0o755)
+            env = dict(os.environ, PATH=str(fake.parent) + os.pathsep + os.environ["PATH"],
+                       MG_HOME=tmp, DOCKER_HOST="", PDK_ROOT=tmp,
+                       CONFIG_ID="sha256:" + "a" * 64, LOCAL_ID="sha256:" + "b" * 64,
+                       LANE_ID="sha256:" + "c" * 64)
+            command = [INSTALLER, "docker"]
+            result = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            launcher = Path(tmp) / "docker/bin/mg"
+            installed = launcher.read_text()
+            self.assertIn("MG_DOCKER_ID=" + env["LOCAL_ID"], installed)
+            self.assertNotIn(env["CONFIG_ID"], installed)
+
+            # A failed refresh must leave the working launcher intact.
+            env["LOCAL_ID"] = "invalid"
+            result = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("image ID", result.stderr)
+            self.assertEqual(launcher.read_text(), installed)
+
     def test_docker_uninstall_preserves_unrelated_files(self):
         import os
         import tempfile
