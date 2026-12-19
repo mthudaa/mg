@@ -1,0 +1,6 @@
+.subckt ihpbridge IN MID1 MID2 OUT VSS
+XR1 IN MID1 VSS rppd w=1u l=4u
+XR2 MID1 OUT VSS rppd w=1u l=4u
+XR3 IN MID2 VSS rppd w=1u l=4u
+XR4 MID2 OUT VSS rppd w=1u l=4u
+.ends ihpbridge

@@ -1,0 +1,46 @@
+{
+  "schema": "mg.rtl/1",
+  "pdk": "gf180mcuD",
+  "top": "count",
+  "clock": {
+    "port": "clk",
+    "period_ns": 20
+  },
+  "sources": [
+    "tests/rtl/multi/gf180mcuD.v"
+  ],
+  "die_area": [
+    0,
+    0,
+    160,
+    160
+  ],
+  "spice_macros": [
+    {
+      "netlist": "tests/netlists/inverter.spice",
+      "instance": "u_custom",
+      "location": [
+        60,
+        70
+      ],
+      "macro_config": {
+        "guardring": "ordinary",
+        "pins": {
+          "vdd": {
+            "edge": "W"
+          },
+          "vss": {
+            "edge": "E"
+          },
+          "in": {
+            "direction": "input"
+          },
+          "out": {
+            "direction": "output"
+          }
+        }
+      }
+    }
+  ],
+  "testbench": "tests/rtl/multi/tb.v"
+}

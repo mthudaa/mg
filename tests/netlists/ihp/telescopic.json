@@ -1,0 +1,8 @@
+{
+  "groups": [
+    {"kind": "diff_pair", "devices": ["XM1","XM2"]},
+    {"kind": "common_centroid", "devices": ["XM3","XM4"]},
+    {"kind": "common_centroid", "devices": ["XM5","XM6"]},
+    {"kind": "current_mirror", "devices": ["XM7","XM8"]}
+  ]
+}

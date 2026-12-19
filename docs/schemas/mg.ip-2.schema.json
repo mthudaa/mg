@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MG IP package index v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "cell", "kind", "version", "pdk", "pdk_version", "pdk_build", "views", "timing", "integration", "dependencies"],
+  "properties": {
+    "schema": {"const": "mg.ip/2"},
+    "cell": {"$ref": "#/$defs/cell"},
+    "kind": {"enum": ["analog", "digital", "mixed-signal"]},
+    "version": {"$ref": "#/$defs/release"},
+    "pdk": {"$ref": "#/$defs/pdk"},
+    "pdk_version": {"$ref": "#/$defs/revision"},
+    "pdk_build": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "source", "sources_sha256"],
+      "properties": {
+        "id": {"$ref": "#/$defs/pdk"},
+        "version": {"$ref": "#/$defs/revision"},
+        "source": {"enum": ["open_pdks", "IHP-Open-PDK", "sources_sha256", "unrecorded"]},
+        "sources_sha256": {"anyOf": [{"$ref": "#/$defs/hash"}, {"type": "null"}]}
+      },
+      "oneOf": [
+        {"properties": {"source": {"enum": ["open_pdks", "IHP-Open-PDK"]}, "version": {"pattern": "^[0-9a-f]{40}$"}, "sources_sha256": {"$ref": "#/$defs/hash"}}},
+        {"properties": {"source": {"const": "sources_sha256"}, "version": {"$ref": "#/$defs/hash"}, "sources_sha256": {"$ref": "#/$defs/hash"}}},
+        {"properties": {"source": {"const": "unrecorded"}, "version": {"const": "unknown"}, "sources_sha256": {"type": "null"}}}
+      ]
+    },
+    "views": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_$]*\\.views\\.json$"},
+    "timing": {"type": "object", "required": ["status", "characterized"], "properties": {
+      "status": {"enum": ["PASS", "FAIL", "PARTIAL", "NOT RUN", "NOT AVAILABLE"]},
+      "characterized": {"type": "boolean"}
+    }},
+    "integration": {"const": "NOT RUN"},
+    "dependencies": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["cell", "version", "pdk", "pdk_version", "sha256", "views"],
+        "properties": {
+          "cell": {"$ref": "#/$defs/cell"},
+          "version": {"anyOf": [{"$ref": "#/$defs/release"}, {"type": "null"}]},
+          "pdk": {"$ref": "#/$defs/pdk"},
+          "pdk_version": {"$ref": "#/$defs/revision"},
+          "sha256": {"$ref": "#/$defs/hash"},
+          "views": {"type": "string", "pattern": "^dependencies/[a-f0-9]{64}/child\\.views\\.json$"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "cell": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_$]*$"},
+    "pdk": {"enum": ["gf180mcuD", "sky130A", "ihp-sg13g2", "ihp-sg13cmos5l"]},
+    "revision": {"type": "string", "pattern": "^(unknown|[0-9a-f]{40}|[0-9a-f]{64})$"},
+    "hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "release": {"type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"}
+  }
+}

@@ -1,0 +1,7 @@
+.subckt hbt_pair INP INN BIAS OPLUS OMINUS VDD VSS
+XQ1 OMINUS INP TAIL VSS npn13G2l we=70n le=1u
+XQ2 OPLUS INN TAIL VSS npn13G2l we=70n le=1u
+XM1 TAIL BIAS VSS VSS sg13_lv_nmos w=2u l=0.5u ng=2
+XR1 VDD OMINUS VSS rhigh w=1u l=10u
+XR2 VDD OPLUS VSS rhigh w=1u l=10u
+.ends hbt_pair

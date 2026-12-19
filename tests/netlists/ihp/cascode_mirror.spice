@@ -1,0 +1,8 @@
+.subckt cascode_mirror REF OUT1 OUT2 VSS
+XM1 N1 N1 VSS VSS sg13_lv_nmos w=2u l=0.5u ng=2
+XM2 N2 N1 VSS VSS sg13_lv_nmos w=2u l=0.5u ng=2
+XM3 REF REF N1 VSS sg13_lv_nmos w=2u l=0.5u ng=2
+XM4 OUT1 REF N2 VSS sg13_lv_nmos w=2u l=0.5u ng=2
+XM5 N3 N1 VSS VSS sg13_lv_nmos w=4u l=0.5u ng=4
+XM6 OUT2 REF N3 VSS sg13_lv_nmos w=4u l=0.5u ng=4
+.ends cascode_mirror

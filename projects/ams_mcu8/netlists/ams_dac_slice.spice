@@ -1,0 +1,14 @@
+* GF180MCU D AMS candidate: ams_dac_slice
+.lib "{PDK_LIB}" typical
+.subckt ams_dac_slice vdd vss vref code left right
+XM1 bn code vss vss nfet_03v3 W=2u L=0.28u nf=1
+XM2 bn code vdd vdd pfet_03v3 W=4u L=0.28u nf=1
+XM3 sw code vref vss nfet_03v3 W=4u L=0.28u nf=1
+XM4 sw bn vref vdd pfet_03v3 W=4u L=0.28u nf=1
+XM5 sw bn vss vss nfet_03v3 W=4u L=0.28u nf=1
+XM6 sw code vss vdd pfet_03v3 W=4u L=0.28u nf=1
+
+XR1 left br vss ppolyf_u_1k r_width=1u r_length=10u
+XR2 br sw vss ppolyf_u_1k r_width=1u r_length=10u
+XR3 left right vss ppolyf_u_1k r_width=1u r_length=10u
+.ends ams_dac_slice

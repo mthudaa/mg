@@ -1,0 +1,11 @@
+.subckt telescopic INP INN BIAS NCAS PCAS OUT VDD VSS
+XM1 DN1 INP TAIL VSS sg13_lv_nmos w=2u l=0.5u ng=2
+XM2 DN2 INN TAIL VSS sg13_lv_nmos w=2u l=0.5u ng=2
+XM3 REF NCAS DN1 VSS sg13_lv_nmos w=2u l=0.5u ng=2
+XM4 OUT NCAS DN2 VSS sg13_lv_nmos w=2u l=0.5u ng=2
+XM5 REF PCAS DP1 VDD sg13_lv_pmos w=4u l=0.5u ng=2
+XM6 OUT PCAS DP2 VDD sg13_lv_pmos w=4u l=0.5u ng=2
+XM7 DP1 REF VDD VDD sg13_lv_pmos w=4u l=0.5u ng=2
+XM8 DP2 REF VDD VDD sg13_lv_pmos w=4u l=0.5u ng=2
+XM9 TAIL BIAS VSS VSS sg13_lv_nmos w=1u l=0.5u
+.ends telescopic

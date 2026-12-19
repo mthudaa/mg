@@ -1,0 +1,11 @@
+* 5T-OTA with 4-finger matched pairs, sky130A (matching arrays on sky130).
+* Diff pair XM1/XM2 and PMOS mirror XM3/XM4: 4 fingers each, so each
+* pair is drawn as one A B B A B A A B unit array.
+* complexity: 5 MOS, 6 nets
+.subckt match_ota_nf4 VDD VSS INN INP OUT BIAS
+XM1 OUT1 INN TAIL VSS sky130_fd_pr__nfet_01v8 L=1 W=8 nf=4
+XM2 OUT INP TAIL VSS sky130_fd_pr__nfet_01v8 L=1 W=8 nf=4
+XM3 OUT1 OUT1 VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=8 nf=4
+XM4 OUT OUT1 VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=8 nf=4
+XM5 TAIL BIAS VSS VSS sky130_fd_pr__nfet_01v8 L=1 W=4 nf=2
+.ends

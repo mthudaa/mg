@@ -1,0 +1,17 @@
+* 12-MOS cascode OTA with bias network, sky130A: five two-device matched
+* groups at 4 or 2 fingers are each drawn as one unit array.
+* complexity: 12 MOS, 13 nets, max net degree 10
+.subckt match_cascode_12mos VDD VSS INN INP OUT BIAS CASP CASN
+XM1 O1 INN TAIL VSS sky130_fd_pr__nfet_01v8 L=1 W=8 nf=4
+XM2 O2 INP TAIL VSS sky130_fd_pr__nfet_01v8 L=1 W=8 nf=4
+XM3 O1 O1 VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=8 nf=4
+XM4 O2 O1 VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=8 nf=4
+XM5 TAIL BIAS VSS VSS sky130_fd_pr__nfet_01v8 L=1 W=4 nf=2
+XM6 OUT CASN O2 VSS sky130_fd_pr__nfet_01v8 L=1 W=8 nf=4
+XM7 OUT CASP P1 VDD sky130_fd_pr__pfet_01v8 L=1 W=8 nf=4
+XM8 P1 O2 VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=8 nf=4
+XM9 BIAS BIAS VSS VSS sky130_fd_pr__nfet_01v8 L=1 W=4 nf=2
+XM10 CASN CASN N1 VSS sky130_fd_pr__nfet_01v8 L=1 W=8 nf=4
+XM11 N1 N1 VSS VSS sky130_fd_pr__nfet_01v8 L=1 W=8 nf=4
+XM12 CASP CASP VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=8 nf=4
+.ends

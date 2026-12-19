@@ -1,0 +1,6 @@
+* Single sky130 MIM capacitor (cap_mim_m3_1, met3/capm/met4), 10 x 10 um.
+* Standalone qualification cell for the passive layout generator.
+* complexity: 0 MOS, 1 passive, 2 nets
+.subckt cap_mim_m3_1 TOP BOT
+XC1 TOP BOT sky130_fd_pr__cap_mim_m3_1 w=10 l=10
+.ends

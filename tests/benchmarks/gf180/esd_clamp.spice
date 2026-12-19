@@ -1,0 +1,8 @@
+* GF180 3.3 V qualification input
+.subckt esd_clamp vdd vss sense
+XM1 trigger sense vdd vdd pfet_03v3 L=1u W=4u nf=1
+XM2 trigger sense vss vss nfet_03v3 L=1u W=2u nf=1
+XM3 vdd trigger vss vss nfet_03v3 L=1u W=32u nf=16
+XR1 vdd sense vss ppolyf_u r_width=1u r_length=60u
+XC1 sense vss cap_mim_2f0_m4m5_noshield c_width=20u c_length=20u
+.ends

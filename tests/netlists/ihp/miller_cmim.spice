@@ -1,0 +1,11 @@
+.subckt miller_cmim IN BIAS OUT VDD VSS
+XM1 REF OUT TAIL VSS sg13_lv_nmos w=2u l=0.5u ng=2
+XM2 GAIN IN TAIL VSS sg13_lv_nmos w=2u l=0.5u ng=2
+XM3 REF REF VDD VDD sg13_lv_pmos w=4u l=0.5u ng=2
+XM4 GAIN REF VDD VDD sg13_lv_pmos w=4u l=0.5u ng=2
+XM5 TAIL BIAS VSS VSS sg13_lv_nmos w=1u l=0.5u
+XM6 OUT GAIN VDD VDD sg13_lv_pmos w=8u l=0.5u ng=4
+XM7 OUT BIAS VSS VSS sg13_lv_nmos w=1u l=0.5u
+XRZ GAIN COMP VSS rhigh w=0.6u l=8u
+XC1 COMP OUT cap_cmim w=8u l=8u
+.ends miller_cmim

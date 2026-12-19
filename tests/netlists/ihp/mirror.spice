@@ -1,0 +1,4 @@
+.subckt ihpmirror REF OUT VSS
+XM1 REF REF VSS VSS sg13_lv_nmos w=2u l=0.5u ng=2
+XM2 OUT REF VSS VSS sg13_lv_nmos w=2u l=0.5u ng=2
+.ends ihpmirror

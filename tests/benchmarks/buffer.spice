@@ -1,0 +1,9 @@
+.param unit=2u
+.subckt inv vdd vss a z params: width=unit
+XM1 z a vss vss nfet_03v3 w={width} l=1u
+XM2 z a vdd vdd pfet_03v3 w={2 * width} l=1u
+.ends inv
+.subckt buffer vdd vss a z
+Xfirst vdd vss a mid inv
+Xsecond vdd vss mid z inv width={unit * 2}
+.ends buffer

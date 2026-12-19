@@ -1,0 +1,18 @@
+{
+  "schema": "mg.rtl/1",
+  "pdk": "gf180mcuD",
+  "top": "count",
+  "clock": {
+    "port": "clk",
+    "period_ns": 20
+  },
+  "sources": [
+    "tests/rtl/ihp/count.v"
+  ],
+  "die_area": [
+    0,
+    0,
+    160,
+    160
+  ]
+}

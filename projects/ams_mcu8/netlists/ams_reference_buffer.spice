@@ -1,0 +1,10 @@
+* GF180MCU D AMS candidate: ams_reference_buffer
+.lib "{PDK_LIB}" typical
+.subckt ams_reference_buffer vdd vss inp inn vb out
+XM1 n1 inp tail vss nfet_03v3 L=0.28u W=64u nf=16
+XM2 out inn tail vss nfet_03v3 L=0.28u W=64u nf=16
+XM3 n1 n1 vdd vdd pfet_03v3 L=0.5u W=64u nf=16
+XM4 out n1 vdd vdd pfet_03v3 L=0.5u W=64u nf=16
+XM5 tail vb vss vss nfet_03v3 L=1u W=80u nf=16
+XC1 out vss cap_mim_2f0_m4m5_noshield c_width=32u c_length=32u
+.ends ams_reference_buffer

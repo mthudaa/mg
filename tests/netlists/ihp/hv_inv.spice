@@ -1,0 +1,4 @@
+.subckt hv_inv IN OUT VDD VSS
+XM1 OUT IN VSS VSS sg13_hv_nmos W=1u L=0.5u
+XM2 OUT IN VDD VDD sg13_hv_pmos W=2u L=0.5u
+.ends hv_inv

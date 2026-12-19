@@ -1,0 +1,30 @@
+{
+  "pins": {
+    "vdd": {
+      "edge": "W"
+    },
+    "vss": {
+      "edge": "E"
+    },
+    "vin": {
+      "direction": "input",
+      "edge": "N",
+      "layer": "met3"
+    },
+    "sample": {
+      "direction": "input",
+      "edge": "N",
+      "layer": "met3"
+    },
+    "sampleb": {
+      "direction": "input",
+      "edge": "N",
+      "layer": "met3"
+    },
+    "held": {
+      "direction": "inout",
+      "edge": "S",
+      "layer": "met3"
+    }
+  }
+}

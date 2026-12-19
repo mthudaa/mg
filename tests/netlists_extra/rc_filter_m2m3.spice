@@ -1,0 +1,13 @@
+* RC Filter on the Metal2/Metal3 MIM (foundry MIM option A).
+*
+* The circuit of tests/netlists/rc_filter.spice with the capacitor swapped to
+* cap_mim_2f0_m2m3_noshield: same 5 um x 5 um top plate, same 50 fF.
+* The cell is drawn by mbg.passives.mim_cap_m2m3 and verified with the
+* run-local gf180-mim-m2m3 patch and KLayout variant F (see
+* docs/guides/mim-m2m3.md). Kept out of tests/netlists/, the fixed regression set.
+* complexity: 0 MOS, 2 passives, 3 nets
+.lib "{PDK_LIB}" typical
+.subckt rc_filter vin vout vss
+XR1 vin  vout vss ppolyf_u r_width=1u r_length=4u
+XC1 vout vss  cap_mim_2f0_m2m3_noshield c_width=5u c_length=5u
+.ends

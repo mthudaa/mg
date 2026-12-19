@@ -1,0 +1,8 @@
+* RC filter on sky130A: one xhigh-poly resistor and one met3/met4 MIM.
+* The 1.41 um resistor is the narrowest xhigh_po that Magic's rpm.1 check
+* accepts in context (see passives.py); R = ~14.4 kohm, C = ~207 fF -> ~3 MHz pole.
+* complexity: 0 MOS, 2 passives, 3 nets
+.subckt rc_filter vin vout vss
+XR1 vin vout vss sky130_fd_pr__res_xhigh_po_1p41 w=1.41 l=10
+XC1 vout vss sky130_fd_pr__cap_mim_m3_1 w=10 l=10
+.ends

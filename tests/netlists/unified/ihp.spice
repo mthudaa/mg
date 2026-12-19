@@ -1,0 +1,7 @@
+.subckt ota_uniform INP INN BIAS OUT VDD VSS
+XM1 N1 INP TAIL VSS sg13_lv_nmos W=2u L=0.5u ng=2
+XM2 OUT INN TAIL VSS sg13_lv_nmos W=2u L=0.5u ng=2
+XM3 N1 N1 VDD VDD sg13_lv_pmos W=4u L=0.5u ng=2
+XM4 OUT N1 VDD VDD sg13_lv_pmos W=4u L=0.5u ng=2
+XM5 TAIL BIAS VSS VSS sg13_lv_nmos W=1u L=0.5u
+.ends ota_uniform

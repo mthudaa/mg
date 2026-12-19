@@ -1,0 +1,3 @@
+.subckt hbt_l C B E VSS
+XQ2 C B E VSS npn13G2l we=70n le=1u
+.ends hbt_l

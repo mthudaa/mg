@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Launched by the per-installation wrapper. Use the same absolute paths in
+# each container so manifests and LibreLane bind mounts survive a new call.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd -P)
+: "${MG_DOCKER_ID:?Run ./install.sh docker first}" "${MG_DOCKER_PDK:?missing PDK root}"
+source "$root/scripts/container/local-engine.sh"
+check_local_engine
+
+out=$(realpath -m "${MG_OUT:-$HOME/mg}")
+[[ "$out" != / && "$out" != "$HOME" && "$out" != "$root" ]] || { echo 'Use a dedicated output directory' >&2; exit 2; }
+cwd=$(pwd -P)
+opts=(--rm -i --pull=never --network=none --cap-drop=ALL --security-opt=no-new-privileges
+      --security-opt=label=disable --user "$(id -u):$(id -g)" --entrypoint /bin/bash
+      -e "HOME=$HOME" -e "MG_ROOT=$root" -e "PDK_ROOT=$MG_DOCKER_PDK"
+      -e PDK=gf180mcuD -e "PDKPATH=$MG_DOCKER_PDK/gf180mcuD"
+      -e STD_CELL_LIBRARY=gf180mcu_fd_sc_mcu7t5v0 -e "PYTHONPATH=$root/src"
+      -e XDG_CACHE_HOME=/tmp/.cache -e XDG_CONFIG_HOME=/tmp/.config
+      -e "MG_LIBRELANE_IMAGE_ID=$MG_DIGITAL_ID"
+)
+if [[ ${1:-} != --check-runtime ]]; then
+    mkdir -p "$out"
+    opts+=(--mount "type=bind,src=$out,dst=$out")
+fi
+[[ -z ${MG_OUT:-} ]] || opts+=(-e "MG_OUT=$out")
+readonly_mount() {
+    opts+=(--mount "type=bind,src=$1,dst=${2:-$1},readonly")
+}
+readonly_mount "$MG_DOCKER_PDK"
+readonly_mount "$root/projects/chipathon2026/designs/notebooks/chipathon2026-D/scripts"
+for part in pyproject.toml src scripts examples tests/netlists tests/netlists_extra tests/benchmarks tests/rtl; do
+    [[ ! -e "$root/$part" ]] || readonly_mount "$root/$part"
+done
+case "$cwd/" in
+    "$out/"*|"$root/"|"$root/examples/"*|"$root/tests/netlists/"*|"$root/tests/rtl/"*) ;;
+    *)
+        if [[ -n ${MG_DOCKER_INPUT:-} ]]; then
+            input=$(realpath -e "$MG_DOCKER_INPUT")
+            [[ "$input" != / && "$input" != "$HOME" && "$input" != "$root" && "$cwd/" == "$input/"* ]] ||
+                { echo 'Select a dedicated project folder containing the current directory' >&2; exit 2; }
+            readonly_mount "$input"
+        else
+            cwd=$root
+        fi ;;
+esac
+if [[ ${1:-} == --librelane ]]; then
+    shift
+    # Explicit trust boundary for flows starting sibling containers.
+    readonly_mount "$(command -v docker)" /usr/local/bin/docker
+    readonly_mount "$engine_socket" /var/run/docker.sock
+    opts+=(--group-add "$(stat -c %g "$engine_socket")")
+fi
+case "${1:-}" in
+    klayout)
+        if [[ -n ${WAYLAND_DISPLAY:-} && -S ${XDG_RUNTIME_DIR:-}/$WAYLAND_DISPLAY ]]; then
+            readonly_mount "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" /tmp/mg-wayland
+            opts+=(-e WAYLAND_DISPLAY=/tmp/mg-wayland -e QT_QPA_PLATFORM=wayland)
+        elif [[ ${DISPLAY:-} =~ ^:([0-9]+)(\.[0-9]+)?$ ]]; then
+            readonly_mount "/tmp/.X11-unix/X${BASH_REMATCH[1]}"
+            opts+=(-e DISPLAY)
+        fi ;;
+    --check-runtime)
+        exec docker run "${opts[@]}" -w /tmp "$MG_DOCKER_ID" -ec '
+            "$MG_OPENEMS_PYTHON" -c "from openEMS import openEMS; from CSXCAD import ContinuousStructure"
+            "$MG_VENV/bin/python" "$MG_ROOT/scripts/check_install.py"' ;;
+    python|shell)
+        shift
+        [[ ! -t 0 ]] || opts+=(-t)
+        exec docker run "${opts[@]}" -w "$cwd" "$MG_DOCKER_ID" -c 'exec "$MG_VENV/bin/python" "$@"' mg "$@" ;;
+    ""|help|-h|--help|mcp|tools|--version|version) ;;
+    *) set -- "$@" --inline ;;
+esac
+exec docker run "${opts[@]}" -w "$cwd" "$MG_DOCKER_ID" "$root/scripts/mg" "$@"

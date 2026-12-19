@@ -1,0 +1,7 @@
+* Single sky130 xhigh-resistivity poly resistor (res_xhigh_po_1p41), W=1.41 L=10.
+* The 1.41 um body is wide enough for Magic's rpm.1 check (see passives.py);
+* standalone qualification cell for the passive layout generator.
+* complexity: 0 MOS, 1 passive, 3 nets
+.subckt res_xhigh_po_1p41 A B VSS
+XR1 A B VSS sky130_fd_pr__res_xhigh_po_1p41 w=1.41 l=10
+.ends

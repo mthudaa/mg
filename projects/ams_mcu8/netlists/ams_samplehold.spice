@@ -1,0 +1,9 @@
+* GF180MCU D AMS candidate: ams_samplehold
+.lib "{PDK_LIB}" typical
+.subckt ams_samplehold vdd vss ain sample held
+XM1 bn sample vss vss nfet_03v3 W=2u L=0.28u nf=1
+XM2 bn sample vdd vdd pfet_03v3 W=4u L=0.28u nf=1
+XM3 held sample ain vss nfet_03v3 W=4u L=0.28u nf=1
+XM4 held bn ain vdd pfet_03v3 W=4u L=0.28u nf=1
+XC1 held vss cap_mim_2f0_m4m5_noshield c_width=50u c_length=50u
+.ends ams_samplehold

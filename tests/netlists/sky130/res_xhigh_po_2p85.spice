@@ -1,0 +1,6 @@
+* Single sky130 xhigh-resistivity poly resistor (res_xhigh_po_2p85), W=2.85 L=20.
+* Standalone qualification cell for the passive layout generator.
+* complexity: 0 MOS, 1 passive, 3 nets
+.subckt res_xhigh_po_2p85 A B VSS
+XR1 A B VSS sky130_fd_pr__res_xhigh_po_2p85 w=2.85 l=20
+.ends

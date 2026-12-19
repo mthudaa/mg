@@ -1,0 +1,6 @@
+.subckt ihpnand A B Y VDD VSS
+XM1 Y A N1 VSS sg13_lv_nmos W=1u L=0.13u
+XM2 N1 B VSS VSS sg13_lv_nmos W=1u L=0.13u
+XM3 Y A VDD VDD sg13_lv_pmos W=2u L=0.13u
+XM4 Y B VDD VDD sg13_lv_pmos W=2u L=0.13u
+.ends ihpnand

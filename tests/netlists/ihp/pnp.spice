@@ -1,0 +1,4 @@
+.subckt pnp_pair VSS B E1 E2
+XQ1 VSS B E1 pnpMPA a=1.4p p=5.4u
+XQ2 VSS B E2 pnpMPA a=1.4p p=5.4u
+.ends pnp_pair

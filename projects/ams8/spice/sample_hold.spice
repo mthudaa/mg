@@ -1,0 +1,8 @@
+* Bottom-plate sampling. Connect held to the CDAC top plate, precharged to VCM.
+* During conversion the bottom plate is returned to VSS to subtract Vin.
+.subckt sample_hold vdd vss vin sample sampleb held
+XM1 bottom sample vin vss nfet_03v3 L=0.5u W=4u nf=1
+XM2 bottom sampleb vin vdd pfet_03v3 L=0.5u W=8u nf=1
+XM3 bottom sampleb vss vss nfet_03v3 L=0.5u W=4u nf=1
+XC1 held bottom cap_mim_2f0_m4m5_noshield c_width=80u c_length=81u
+.ends

@@ -1,0 +1,46 @@
+{
+  "pins": {
+    "vdd": {
+      "edge": "W"
+    },
+    "vss": {
+      "edge": "E"
+    },
+    "d0": {
+      "direction": "input",
+      "edge": "N"
+    },
+    "d1": {
+      "direction": "input",
+      "edge": "N"
+    },
+    "d2": {
+      "direction": "input",
+      "edge": "N"
+    },
+    "d3": {
+      "direction": "input",
+      "edge": "N"
+    },
+    "d4": {
+      "direction": "input",
+      "edge": "N"
+    },
+    "d5": {
+      "direction": "input",
+      "edge": "N"
+    },
+    "d6": {
+      "direction": "input",
+      "edge": "N"
+    },
+    "d7": {
+      "direction": "input",
+      "edge": "N"
+    },
+    "out": {
+      "direction": "output",
+      "edge": "S"
+    }
+  }
+}

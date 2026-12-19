@@ -1,0 +1,7 @@
+* GF180 3.3 V qualification input
+.subckt cascode_mirror vdd vss ref out
+XM1 ref ref bias vss nfet_03v3 L=1u W=2u nf=4
+XM2 bias bias vss vss nfet_03v3 L=1u W=2u nf=4
+XM3 out ref mid vss nfet_03v3 L=1u W=2u nf=4
+XM4 mid bias vss vss nfet_03v3 L=1u W=2u nf=4
+.ends

@@ -1,0 +1,1 @@
+{"pins": {"vdd": {"edge": "W"}, "vss": {"edge": "E"}, "clk": {"direction": "input", "edge": "N", "layer": "met3"}, "inp": {"direction": "input", "edge": "S", "layer": "met4"}, "inn": {"direction": "input", "edge": "S", "layer": "met4"}, "outp": {"direction": "output", "edge": "N", "layer": "met3"}, "outn": {"direction": "output", "edge": "N", "layer": "met3"}}}

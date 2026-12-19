@@ -1,0 +1,4 @@
+.subckt rc_cmim IN OUT VSS
+XR1 IN OUT VSS rppd w=1u l=4u
+XC1 OUT VSS cap_cmim w=4u l=4u
+.ends rc_cmim

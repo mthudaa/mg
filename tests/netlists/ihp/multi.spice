@@ -1,0 +1,4 @@
+.subckt multi IN OUT VDD VSS
+XM1 OUT IN VSS VSS sg13_lv_nmos W=2u L=0.18u ng=2
+XM2 OUT IN VDD VDD sg13_lv_pmos W=2u L=0.18u m=2
+.ends multi

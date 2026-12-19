@@ -1,0 +1,14 @@
+* Two-stage OTA, sky130A: first-stage pair XM1/XM2 and PMOS mirror XM3/XM4
+* at 4 fingers (unit arrays); the bias mirror XM5/XM6/XM8 has three devices,
+* drawn as a 2:2:4 common-centroid array.
+* complexity: 8 MOS, 9 nets
+.subckt match_ota_2stage_nf4 VDD VSS INN INP VOUT BIAS
+XM1 OUT1 INN TAIL VSS sky130_fd_pr__nfet_01v8 L=1 W=8 nf=4
+XM2 OUT INP TAIL VSS sky130_fd_pr__nfet_01v8 L=1 W=8 nf=4
+XM3 OUT1 OUT1 VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=8 nf=4
+XM4 OUT OUT1 VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=8 nf=4
+XM5 TAIL BIAS VSS VSS sky130_fd_pr__nfet_01v8 L=1 W=4 nf=2
+XM6 BIAS BIAS VSS VSS sky130_fd_pr__nfet_01v8 L=1 W=4 nf=2
+XM7 VOUT OUT VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=8 nf=4
+XM8 VOUT BIAS VSS VSS sky130_fd_pr__nfet_01v8 L=1 W=8 nf=4
+.ends

@@ -1,0 +1,7 @@
+* GF180 3.3 V qualification input
+.subckt level_shifter vdd vss a ab y yb
+XM1 y yb vdd vdd pfet_03v3 L=1u W=4u nf=2
+XM2 yb y vdd vdd pfet_03v3 L=1u W=4u nf=2
+XM3 yb a vss vss nfet_03v3 L=1u W=12u nf=4
+XM4 y ab vss vss nfet_03v3 L=1u W=12u nf=4
+.ends

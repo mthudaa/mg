@@ -1,0 +1,1307 @@
+{
+  "$generated": {
+    "command": "python3 scripts/sync_agent_tools.py",
+    "do_not_edit": true,
+    "generated": true,
+    "source": ".ai/manifest.json#index_targets"
+  },
+  "project": "mg",
+  "schema_version": 1,
+  "targets": {
+    "framework_utils": [
+      {
+        "lines": 326,
+        "path": "src/mg/__init__.py"
+      },
+      {
+        "lines": 8,
+        "path": "src/mg/__main__.py"
+      },
+      {
+        "lines": 547,
+        "path": "src/mg/ams.py"
+      },
+      {
+        "lines": 114,
+        "path": "src/mg/ams_blocks.py"
+      },
+      {
+        "lines": 564,
+        "path": "src/mg/ams_cosim.py"
+      },
+      {
+        "lines": 267,
+        "path": "src/mg/ams_electrical.py"
+      },
+      {
+        "lines": 278,
+        "path": "src/mg/ams_examples.py"
+      },
+      {
+        "lines": 795,
+        "path": "src/mg/ams_project.py"
+      },
+      {
+        "lines": 1074,
+        "path": "src/mg/analysis.py"
+      },
+      {
+        "lines": 425,
+        "path": "src/mg/centroid.py"
+      },
+      {
+        "lines": 2394,
+        "path": "src/mg/checks.py"
+      },
+      {
+        "lines": 54,
+        "path": "src/mg/cli.py"
+      },
+      {
+        "lines": 32,
+        "path": "src/mg/compat.py"
+      },
+      {
+        "lines": 623,
+        "path": "src/mg/composite_bundle.py"
+      },
+      {
+        "lines": 778,
+        "path": "src/mg/composition.py"
+      },
+      {
+        "lines": 749,
+        "path": "src/mg/config.py"
+      },
+      {
+        "lines": 454,
+        "path": "src/mg/connectivity.py"
+      },
+      {
+        "lines": 270,
+        "path": "src/mg/constraint_report.py"
+      },
+      {
+        "lines": 376,
+        "path": "src/mg/container_workspace.py"
+      },
+      {
+        "lines": 159,
+        "path": "src/mg/converters.py"
+      },
+      {
+        "lines": 649,
+        "path": "src/mg/design_context.py"
+      },
+      {
+        "lines": 227,
+        "path": "src/mg/device_characterization.py"
+      },
+      {
+        "lines": 900,
+        "path": "src/mg/device_generator.py"
+      },
+      {
+        "lines": 1812,
+        "path": "src/mg/drc.py"
+      },
+      {
+        "lines": 612,
+        "path": "src/mg/drc_detail.py"
+      },
+      {
+        "lines": 229,
+        "path": "src/mg/elaboration.py"
+      },
+      {
+        "lines": 704,
+        "path": "src/mg/experiment_manifest.py"
+      },
+      {
+        "lines": 192,
+        "path": "src/mg/experiment_paths.py"
+      },
+      {
+        "lines": 443,
+        "path": "src/mg/fixed_cells.py"
+      },
+      {
+        "lines": 901,
+        "path": "src/mg/fixed_geometry.py"
+      },
+      {
+        "lines": 740,
+        "path": "src/mg/flow.py"
+      },
+      {
+        "lines": 582,
+        "path": "src/mg/flow_runtime.py"
+      },
+      {
+        "lines": 510,
+        "path": "src/mg/full_auto.py"
+      },
+      {
+        "lines": 68,
+        "path": "src/mg/geometry_hash.py"
+      },
+      {
+        "lines": 1698,
+        "path": "src/mg/hybrid.py"
+      },
+      {
+        "lines": 102,
+        "path": "src/mg/hybrid_access.py"
+      },
+      {
+        "lines": 211,
+        "path": "src/mg/hybrid_isolation.py"
+      },
+      {
+        "lines": 179,
+        "path": "src/mg/hybrid_rf.py"
+      },
+      {
+        "lines": 556,
+        "path": "src/mg/ihp_analog.py"
+      },
+      {
+        "lines": 242,
+        "path": "src/mg/ihp_cells.py"
+      },
+      {
+        "lines": 314,
+        "path": "src/mg/ihp_context.py"
+      },
+      {
+        "lines": 767,
+        "path": "src/mg/ihp_layout.py"
+      },
+      {
+        "lines": 545,
+        "path": "src/mg/ihp_librelane.py"
+      },
+      {
+        "lines": 424,
+        "path": "src/mg/ihp_placement.py"
+      },
+      {
+        "lines": 143,
+        "path": "src/mg/ihp_rc.py"
+      },
+      {
+        "lines": 64,
+        "path": "src/mg/ihp_tracks.py"
+      },
+      {
+        "lines": 191,
+        "path": "src/mg/ihp_verify.py"
+      },
+      {
+        "lines": 428,
+        "path": "src/mg/inductor.py"
+      },
+      {
+        "lines": 394,
+        "path": "src/mg/inductor_em.py"
+      },
+      {
+        "lines": 225,
+        "path": "src/mg/inductor_pex.py"
+      },
+      {
+        "lines": 1465,
+        "path": "src/mg/integrate.py"
+      },
+      {
+        "lines": 140,
+        "path": "src/mg/interactive_spice.py"
+      },
+      {
+        "lines": 473,
+        "path": "src/mg/ip_package.py"
+      },
+      {
+        "lines": 96,
+        "path": "src/mg/isolation.py"
+      },
+      {
+        "lines": 158,
+        "path": "src/mg/isolation_policy.py"
+      },
+      {
+        "lines": 229,
+        "path": "src/mg/layout_quality.py"
+      },
+      {
+        "lines": 227,
+        "path": "src/mg/layout_view.py"
+      },
+      {
+        "lines": 889,
+        "path": "src/mg/macro.py"
+      },
+      {
+        "lines": 139,
+        "path": "src/mg/macro_access.py"
+      },
+      {
+        "lines": 467,
+        "path": "src/mg/macro_guardring.py"
+      },
+      {
+        "lines": 102,
+        "path": "src/mg/macro_transform.py"
+      },
+      {
+        "lines": 683,
+        "path": "src/mg/magic_compat.py"
+      },
+      {
+        "lines": 125,
+        "path": "src/mg/mcu8.py"
+      },
+      {
+        "lines": 1643,
+        "path": "src/mg/measure.py"
+      },
+      {
+        "lines": 500,
+        "path": "src/mg/mim_m2m3.py"
+      },
+      {
+        "lines": 245,
+        "path": "src/mg/mom_array_pex.py"
+      },
+      {
+        "lines": 151,
+        "path": "src/mg/native_ams.py"
+      },
+      {
+        "lines": 312,
+        "path": "src/mg/native_ip.py"
+      },
+      {
+        "lines": 659,
+        "path": "src/mg/netlist_check.py"
+      },
+      {
+        "lines": 106,
+        "path": "src/mg/openems_worker.py"
+      },
+      {
+        "lines": 142,
+        "path": "src/mg/output_paths.py"
+      },
+      {
+        "lines": 1018,
+        "path": "src/mg/outputs.py"
+      },
+      {
+        "lines": 725,
+        "path": "src/mg/passives.py"
+      },
+      {
+        "lines": 168,
+        "path": "src/mg/pdk_devices.py"
+      },
+      {
+        "lines": 1000,
+        "path": "src/mg/pdk_profile.py"
+      },
+      {
+        "lines": 553,
+        "path": "src/mg/pdk_rules.py"
+      },
+      {
+        "lines": 1742,
+        "path": "src/mg/pdn_bridge.py"
+      },
+      {
+        "lines": 40,
+        "path": "src/mg/pex.py"
+      },
+      {
+        "lines": 156,
+        "path": "src/mg/pex_evidence.py"
+      },
+      {
+        "lines": 165,
+        "path": "src/mg/pin_access.py"
+      },
+      {
+        "lines": 1327,
+        "path": "src/mg/pipeline.py"
+      },
+      {
+        "lines": 482,
+        "path": "src/mg/placement.py"
+      },
+      {
+        "lines": 3627,
+        "path": "src/mg/placement_engine.py"
+      },
+      {
+        "lines": 286,
+        "path": "src/mg/planar_em.py"
+      },
+      {
+        "lines": 79,
+        "path": "src/mg/planar_em_worker.py"
+      },
+      {
+        "lines": 293,
+        "path": "src/mg/planar_pex.py"
+      },
+      {
+        "lines": 304,
+        "path": "src/mg/planar_response.py"
+      },
+      {
+        "lines": 391,
+        "path": "src/mg/planar_spice.py"
+      },
+      {
+        "lines": 118,
+        "path": "src/mg/pll_cosim.py"
+      },
+      {
+        "lines": 484,
+        "path": "src/mg/power.py"
+      },
+      {
+        "lines": 172,
+        "path": "src/mg/powered_spice.py"
+      },
+      {
+        "lines": 93,
+        "path": "src/mg/project_templates.py"
+      },
+      {
+        "lines": 495,
+        "path": "src/mg/resistor_array.py"
+      },
+      {
+        "lines": 285,
+        "path": "src/mg/resistor_matching.py"
+      },
+      {
+        "lines": 148,
+        "path": "src/mg/routed_analog.py"
+      },
+      {
+        "lines": 287,
+        "path": "src/mg/routed_mcu.py"
+      },
+      {
+        "lines": 108,
+        "path": "src/mg/routed_sar.py"
+      },
+      {
+        "lines": 3606,
+        "path": "src/mg/router.py"
+      },
+      {
+        "lines": 808,
+        "path": "src/mg/routing.py"
+      },
+      {
+        "lines": 342,
+        "path": "src/mg/routing_intent.py"
+      },
+      {
+        "lines": 118,
+        "path": "src/mg/routing_policy.py"
+      },
+      {
+        "lines": 387,
+        "path": "src/mg/rtl.py"
+      },
+      {
+        "lines": 563,
+        "path": "src/mg/search.py"
+      },
+      {
+        "lines": 216,
+        "path": "src/mg/simulation.py"
+      },
+      {
+        "lines": 319,
+        "path": "src/mg/specs.py"
+      },
+      {
+        "lines": 166,
+        "path": "src/mg/spef.py"
+      },
+      {
+        "lines": 1058,
+        "path": "src/mg/spice_parser.py"
+      },
+      {
+        "lines": 71,
+        "path": "src/mg/standard_cells.py"
+      },
+      {
+        "lines": 518,
+        "path": "src/mg/unified_groups.py"
+      },
+      {
+        "lines": 1401,
+        "path": "src/mg/unified_layout.py"
+      },
+      {
+        "lines": 76,
+        "path": "src/mg/utils.py"
+      }
+    ],
+    "generated_designs": [],
+    "pdk_modules": [
+      {
+        "lines": 168,
+        "path": "src/mg/pdk_devices.py"
+      },
+      {
+        "lines": 553,
+        "path": "src/mg/pdk_rules.py"
+      }
+    ],
+    "placement_modules": [
+      {
+        "lines": 482,
+        "path": "src/mg/placement.py"
+      },
+      {
+        "lines": 3627,
+        "path": "src/mg/placement_engine.py"
+      },
+      {
+        "lines": 484,
+        "path": "src/mg/power.py"
+      }
+    ],
+    "routing_modules": [
+      {
+        "lines": 454,
+        "path": "src/mg/connectivity.py"
+      },
+      {
+        "lines": 3606,
+        "path": "src/mg/router.py"
+      },
+      {
+        "lines": 808,
+        "path": "src/mg/routing.py"
+      }
+    ],
+    "spice_modules": [
+      {
+        "lines": 216,
+        "path": "src/mg/simulation.py"
+      },
+      {
+        "lines": 1058,
+        "path": "src/mg/spice_parser.py"
+      }
+    ],
+    "tests": [
+      {
+        "lines": 332,
+        "path": "tests/test_agent_cli.py"
+      },
+      {
+        "lines": 290,
+        "path": "tests/test_agent_integrations.py"
+      },
+      {
+        "lines": 232,
+        "path": "tests/test_all_designs.py"
+      },
+      {
+        "lines": 67,
+        "path": "tests/test_ams_agent_tools.py"
+      },
+      {
+        "lines": 81,
+        "path": "tests/test_ams_blocks.py"
+      },
+      {
+        "lines": 185,
+        "path": "tests/test_ams_composition.py"
+      },
+      {
+        "lines": 244,
+        "path": "tests/test_ams_container.py"
+      },
+      {
+        "lines": 35,
+        "path": "tests/test_ams_cosim.py"
+      },
+      {
+        "lines": 86,
+        "path": "tests/test_ams_digital.py"
+      },
+      {
+        "lines": 30,
+        "path": "tests/test_ams_electrical.py"
+      },
+      {
+        "lines": 67,
+        "path": "tests/test_ams_measurements.py"
+      },
+      {
+        "lines": 80,
+        "path": "tests/test_ams_orchestration.py"
+      },
+      {
+        "lines": 132,
+        "path": "tests/test_analog_policy_standalone.py"
+      },
+      {
+        "lines": 174,
+        "path": "tests/test_analysis.py"
+      },
+      {
+        "lines": 105,
+        "path": "tests/test_area_rotation.py"
+      },
+      {
+        "lines": 46,
+        "path": "tests/test_aspect_ratio.py"
+      },
+      {
+        "lines": 171,
+        "path": "tests/test_bjt_lvs_defaults.py"
+      },
+      {
+        "lines": 69,
+        "path": "tests/test_bjt_lvs_physical.py"
+      },
+      {
+        "lines": 472,
+        "path": "tests/test_bjt_order.py"
+      },
+      {
+        "lines": 316,
+        "path": "tests/test_centroid.py"
+      },
+      {
+        "lines": 320,
+        "path": "tests/test_complexity_ladder.py"
+      },
+      {
+        "lines": 118,
+        "path": "tests/test_complexity_runner.py"
+      },
+      {
+        "lines": 135,
+        "path": "tests/test_composite_bundle.py"
+      },
+      {
+        "lines": 12,
+        "path": "tests/test_composition_outline.py"
+      },
+      {
+        "lines": 101,
+        "path": "tests/test_constraint_report.py"
+      },
+      {
+        "lines": 33,
+        "path": "tests/test_default_api_outputs.py"
+      },
+      {
+        "lines": 188,
+        "path": "tests/test_device_characterization.py"
+      },
+      {
+        "lines": 157,
+        "path": "tests/test_device_generator.py"
+      },
+      {
+        "lines": 102,
+        "path": "tests/test_device_multiplicity.py"
+      },
+      {
+        "lines": 189,
+        "path": "tests/test_diff_pair_routing.py"
+      },
+      {
+        "lines": 218,
+        "path": "tests/test_drc_deep_flat.py"
+      },
+      {
+        "lines": 194,
+        "path": "tests/test_drc_deep_flat_sky130.py"
+      },
+      {
+        "lines": 476,
+        "path": "tests/test_drc_detail.py"
+      },
+      {
+        "lines": 354,
+        "path": "tests/test_drc_dual.py"
+      },
+      {
+        "lines": 85,
+        "path": "tests/test_drc_foundry_runner.py"
+      },
+      {
+        "lines": 350,
+        "path": "tests/test_drc_monolithic_deck.py"
+      },
+      {
+        "lines": 120,
+        "path": "tests/test_dynamic_fixture_electrical.py"
+      },
+      {
+        "lines": 439,
+        "path": "tests/test_environment.py"
+      },
+      {
+        "lines": 231,
+        "path": "tests/test_experiment_manifest.py"
+      },
+      {
+        "lines": 171,
+        "path": "tests/test_experiment_paths.py"
+      },
+      {
+        "lines": 382,
+        "path": "tests/test_external_ams_paths.py"
+      },
+      {
+        "lines": 57,
+        "path": "tests/test_fixed_cells.py"
+      },
+      {
+        "lines": 710,
+        "path": "tests/test_fixed_geometry.py"
+      },
+      {
+        "lines": 138,
+        "path": "tests/test_fixture_electrical.py"
+      },
+      {
+        "lines": 28,
+        "path": "tests/test_fixture_stimuli.py"
+      },
+      {
+        "lines": 382,
+        "path": "tests/test_flow.py"
+      },
+      {
+        "lines": 249,
+        "path": "tests/test_free_placement.py"
+      },
+      {
+        "lines": 246,
+        "path": "tests/test_full_auto.py"
+      },
+      {
+        "lines": 60,
+        "path": "tests/test_hier_lvs_native.py"
+      },
+      {
+        "lines": 109,
+        "path": "tests/test_hier_lvs_unit.py"
+      },
+      {
+        "lines": 554,
+        "path": "tests/test_hints_intent.py"
+      },
+      {
+        "lines": 548,
+        "path": "tests/test_hybrid.py"
+      },
+      {
+        "lines": 83,
+        "path": "tests/test_hybrid_access.py"
+      },
+      {
+        "lines": 150,
+        "path": "tests/test_ihp.py"
+      },
+      {
+        "lines": 86,
+        "path": "tests/test_ihp_context.py"
+      },
+      {
+        "lines": 486,
+        "path": "tests/test_ihp_flow.py"
+      },
+      {
+        "lines": 232,
+        "path": "tests/test_inductor.py"
+      },
+      {
+        "lines": 433,
+        "path": "tests/test_installer.py"
+      },
+      {
+        "lines": 252,
+        "path": "tests/test_integrate_modules_script.py"
+      },
+      {
+        "lines": 572,
+        "path": "tests/test_integration.py"
+      },
+      {
+        "lines": 536,
+        "path": "tests/test_integration_cases_pdk.py"
+      },
+      {
+        "lines": 110,
+        "path": "tests/test_interactive_placement.py"
+      },
+      {
+        "lines": 69,
+        "path": "tests/test_interactive_spice.py"
+      },
+      {
+        "lines": 487,
+        "path": "tests/test_inverter_integration_regression.py"
+      },
+      {
+        "lines": 209,
+        "path": "tests/test_ip_package.py"
+      },
+      {
+        "lines": 135,
+        "path": "tests/test_isolation.py"
+      },
+      {
+        "lines": 162,
+        "path": "tests/test_isolation_policy.py"
+      },
+      {
+        "lines": 76,
+        "path": "tests/test_layout_gradients.py"
+      },
+      {
+        "lines": 63,
+        "path": "tests/test_layout_input_rejection.py"
+      },
+      {
+        "lines": 119,
+        "path": "tests/test_layout_plan_tool.py"
+      },
+      {
+        "lines": 107,
+        "path": "tests/test_layout_quality_metrics.py"
+      },
+      {
+        "lines": 100,
+        "path": "tests/test_lvs_port_order.py"
+      },
+      {
+        "lines": 38,
+        "path": "tests/test_lvs_std_cell_models.py"
+      },
+      {
+        "lines": 116,
+        "path": "tests/test_lvs_unused_filter.py"
+      },
+      {
+        "lines": 295,
+        "path": "tests/test_m2m3_postsim.py"
+      },
+      {
+        "lines": 150,
+        "path": "tests/test_m4only_coverage.py"
+      },
+      {
+        "lines": 402,
+        "path": "tests/test_macro.py"
+      },
+      {
+        "lines": 41,
+        "path": "tests/test_macro_access.py"
+      },
+      {
+        "lines": 388,
+        "path": "tests/test_macro_exports.py"
+      },
+      {
+        "lines": 136,
+        "path": "tests/test_macro_guardring.py"
+      },
+      {
+        "lines": 102,
+        "path": "tests/test_macro_integration_negative.py"
+      },
+      {
+        "lines": 59,
+        "path": "tests/test_macro_mim_keepout.py"
+      },
+      {
+        "lines": 45,
+        "path": "tests/test_macro_paths.py"
+      },
+      {
+        "lines": 334,
+        "path": "tests/test_macro_pdn_bridge.py"
+      },
+      {
+        "lines": 100,
+        "path": "tests/test_macro_pdn_calibration.py"
+      },
+      {
+        "lines": 116,
+        "path": "tests/test_macro_pdn_channels.py"
+      },
+      {
+        "lines": 153,
+        "path": "tests/test_macro_pdn_composition.py"
+      },
+      {
+        "lines": 112,
+        "path": "tests/test_macro_pdn_manifest.py"
+      },
+      {
+        "lines": 217,
+        "path": "tests/test_macro_pdn_reach.py"
+      },
+      {
+        "lines": 72,
+        "path": "tests/test_macro_pipeline.py"
+      },
+      {
+        "lines": 119,
+        "path": "tests/test_macro_runtime.py"
+      },
+      {
+        "lines": 64,
+        "path": "tests/test_macro_transform.py"
+      },
+      {
+        "lines": 243,
+        "path": "tests/test_magic_compat.py"
+      },
+      {
+        "lines": 558,
+        "path": "tests/test_matched_arrays.py"
+      },
+      {
+        "lines": 223,
+        "path": "tests/test_matching_patterns.py"
+      },
+      {
+        "lines": 212,
+        "path": "tests/test_matching_symmetry.py"
+      },
+      {
+        "lines": 157,
+        "path": "tests/test_mcp_server.py"
+      },
+      {
+        "lines": 417,
+        "path": "tests/test_measure_ldo.py"
+      },
+      {
+        "lines": 95,
+        "path": "tests/test_migration.py"
+      },
+      {
+        "lines": 160,
+        "path": "tests/test_mim_m2m3_envelope.py"
+      },
+      {
+        "lines": 60,
+        "path": "tests/test_mim_m2m3_flow.py"
+      },
+      {
+        "lines": 179,
+        "path": "tests/test_mim_m2m3_geometry.py"
+      },
+      {
+        "lines": 154,
+        "path": "tests/test_mim_m2m3_m4only_router.py"
+      },
+      {
+        "lines": 213,
+        "path": "tests/test_mim_m2m3_magic_drc.py"
+      },
+      {
+        "lines": 114,
+        "path": "tests/test_mim_m2m3_router.py"
+      },
+      {
+        "lines": 203,
+        "path": "tests/test_mim_m2m3_verification.py"
+      },
+      {
+        "lines": 248,
+        "path": "tests/test_multi_pdk_ip.py"
+      },
+      {
+        "lines": 228,
+        "path": "tests/test_netlist_check.py"
+      },
+      {
+        "lines": 105,
+        "path": "tests/test_notebooks.py"
+      },
+      {
+        "lines": 142,
+        "path": "tests/test_nwell_spacing.py"
+      },
+      {
+        "lines": 344,
+        "path": "tests/test_op_confirm.py"
+      },
+      {
+        "lines": 237,
+        "path": "tests/test_optimizer_parallel_pool.py"
+      },
+      {
+        "lines": 193,
+        "path": "tests/test_output_callers.py"
+      },
+      {
+        "lines": 167,
+        "path": "tests/test_output_paths.py"
+      },
+      {
+        "lines": 88,
+        "path": "tests/test_output_script_defaults.py"
+      },
+      {
+        "lines": 192,
+        "path": "tests/test_outputs.py"
+      },
+      {
+        "lines": 172,
+        "path": "tests/test_passives.py"
+      },
+      {
+        "lines": 48,
+        "path": "tests/test_pdk_detection_preprocessing.py"
+      },
+      {
+        "lines": 415,
+        "path": "tests/test_pdk_overlay.py"
+      },
+      {
+        "lines": 54,
+        "path": "tests/test_pdk_overlay_flow.py"
+      },
+      {
+        "lines": 189,
+        "path": "tests/test_pdk_profiles.py"
+      },
+      {
+        "lines": 308,
+        "path": "tests/test_pdk_update.py"
+      },
+      {
+        "lines": 200,
+        "path": "tests/test_pdn_bands_layers.py"
+      },
+      {
+        "lines": 174,
+        "path": "tests/test_pdn_bridge.py"
+      },
+      {
+        "lines": 101,
+        "path": "tests/test_pdn_channel_configs.py"
+      },
+      {
+        "lines": 46,
+        "path": "tests/test_pdn_composition_params.py"
+      },
+      {
+        "lines": 102,
+        "path": "tests/test_pdn_extra_cases.py"
+      },
+      {
+        "lines": 34,
+        "path": "tests/test_pdn_integrate_orientations.py"
+      },
+      {
+        "lines": 43,
+        "path": "tests/test_pdn_orientations.py"
+      },
+      {
+        "lines": 59,
+        "path": "tests/test_pdn_placement_check.py"
+      },
+      {
+        "lines": 47,
+        "path": "tests/test_pdn_quarter_turn.py"
+      },
+      {
+        "lines": 114,
+        "path": "tests/test_pdn_via_hazards.py"
+      },
+      {
+        "lines": 51,
+        "path": "tests/test_pex_evidence.py"
+      },
+      {
+        "lines": 64,
+        "path": "tests/test_pex_passive_scaling.py"
+      },
+      {
+        "lines": 222,
+        "path": "tests/test_pex_regression.py"
+      },
+      {
+        "lines": 74,
+        "path": "tests/test_pin_access_report.py"
+      },
+      {
+        "lines": 87,
+        "path": "tests/test_placement_hints_wrap.py"
+      },
+      {
+        "lines": 211,
+        "path": "tests/test_placement_opt.py"
+      },
+      {
+        "lines": 299,
+        "path": "tests/test_placement_opt_runtime.py"
+      },
+      {
+        "lines": 184,
+        "path": "tests/test_placement_opt_sky130.py"
+      },
+      {
+        "lines": 236,
+        "path": "tests/test_planar_functional.py"
+      },
+      {
+        "lines": 156,
+        "path": "tests/test_planar_spice.py"
+      },
+      {
+        "lines": 45,
+        "path": "tests/test_pll_cosim.py"
+      },
+      {
+        "lines": 303,
+        "path": "tests/test_portable_hierarchy.py"
+      },
+      {
+        "lines": 167,
+        "path": "tests/test_power_ring.py"
+      },
+      {
+        "lines": 72,
+        "path": "tests/test_powered_spice.py"
+      },
+      {
+        "lines": 31,
+        "path": "tests/test_probe_completeness.py"
+      },
+      {
+        "lines": 370,
+        "path": "tests/test_professional_benchmarks.py"
+      },
+      {
+        "lines": 125,
+        "path": "tests/test_project_templates.py"
+      },
+      {
+        "lines": 49,
+        "path": "tests/test_qualification_budget.py"
+      },
+      {
+        "lines": 43,
+        "path": "tests/test_rc_first_interfaces.py"
+      },
+      {
+        "lines": 103,
+        "path": "tests/test_rc_first_search.py"
+      },
+      {
+        "lines": 230,
+        "path": "tests/test_rc_placement.py"
+      },
+      {
+        "lines": 185,
+        "path": "tests/test_rc_search.py"
+      },
+      {
+        "lines": 49,
+        "path": "tests/test_repeatability.py"
+      },
+      {
+        "lines": 133,
+        "path": "tests/test_repository_structure.py"
+      },
+      {
+        "lines": 184,
+        "path": "tests/test_resistor_array.py"
+      },
+      {
+        "lines": 123,
+        "path": "tests/test_resistor_matching.py"
+      },
+      {
+        "lines": 72,
+        "path": "tests/test_routed_mcu.py"
+      },
+      {
+        "lines": 81,
+        "path": "tests/test_routed_sar.py"
+      },
+      {
+        "lines": 161,
+        "path": "tests/test_router_access_snap.py"
+      },
+      {
+        "lines": 477,
+        "path": "tests/test_router_net_rules.py"
+      },
+      {
+        "lines": 104,
+        "path": "tests/test_router_outline_confinement.py"
+      },
+      {
+        "lines": 789,
+        "path": "tests/test_router_synthetic.py"
+      },
+      {
+        "lines": 18,
+        "path": "tests/test_router_test_reporting.py"
+      },
+      {
+        "lines": 181,
+        "path": "tests/test_routing_policy.py"
+      },
+      {
+        "lines": 156,
+        "path": "tests/test_rtl_ip.py"
+      },
+      {
+        "lines": 80,
+        "path": "tests/test_schematic_dummies.py"
+      },
+      {
+        "lines": 231,
+        "path": "tests/test_search.py"
+      },
+      {
+        "lines": 158,
+        "path": "tests/test_search_area_prune.py"
+      },
+      {
+        "lines": 290,
+        "path": "tests/test_search_diversity.py"
+      },
+      {
+        "lines": 177,
+        "path": "tests/test_search_route_area_gate.py"
+      },
+      {
+        "lines": 150,
+        "path": "tests/test_shield.py"
+      },
+      {
+        "lines": 124,
+        "path": "tests/test_sim_timeout.py"
+      },
+      {
+        "lines": 13,
+        "path": "tests/test_simulation_freshness.py"
+      },
+      {
+        "lines": 96,
+        "path": "tests/test_sky130_fixture_electrical.py"
+      },
+      {
+        "lines": 367,
+        "path": "tests/test_sky130_flow.py"
+      },
+      {
+        "lines": 223,
+        "path": "tests/test_sky130_klayout_signoff.py"
+      },
+      {
+        "lines": 307,
+        "path": "tests/test_sky130_macro.py"
+      },
+      {
+        "lines": 228,
+        "path": "tests/test_sky130_macro_routing.py"
+      },
+      {
+        "lines": 270,
+        "path": "tests/test_sky130_matching.py"
+      },
+      {
+        "lines": 361,
+        "path": "tests/test_sky130_passives.py"
+      },
+      {
+        "lines": 310,
+        "path": "tests/test_sky130_pdk_leaks.py"
+      },
+      {
+        "lines": 163,
+        "path": "tests/test_sky130_references.py"
+      },
+      {
+        "lines": 309,
+        "path": "tests/test_sky130_routing.py"
+      },
+      {
+        "lines": 101,
+        "path": "tests/test_spef.py"
+      },
+      {
+        "lines": 244,
+        "path": "tests/test_spice_parser.py"
+      },
+      {
+        "lines": 151,
+        "path": "tests/test_stabilization_paths.py"
+      },
+      {
+        "lines": 124,
+        "path": "tests/test_stage_tiling.py"
+      },
+      {
+        "lines": 24,
+        "path": "tests/test_standard_cells.py"
+      },
+      {
+        "lines": 192,
+        "path": "tests/test_stimulus_validation.py"
+      },
+      {
+        "lines": 205,
+        "path": "tests/test_symmetric_floorplan.py"
+      },
+      {
+        "lines": 119,
+        "path": "tests/test_testbench_deck.py"
+      },
+      {
+        "lines": 239,
+        "path": "tests/test_tinytapeout_preset.py"
+      },
+      {
+        "lines": 116,
+        "path": "tests/test_unified_layout.py"
+      },
+      {
+        "lines": 290,
+        "path": "tests/test_verify_provenance.py"
+      },
+      {
+        "lines": 38,
+        "path": "tests/test_vref_corner_gate.py"
+      }
+    ],
+    "verification_modules": [
+      {
+        "lines": 2394,
+        "path": "src/mg/checks.py"
+      },
+      {
+        "lines": 454,
+        "path": "src/mg/connectivity.py"
+      }
+    ]
+  }
+}

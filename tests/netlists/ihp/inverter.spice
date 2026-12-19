@@ -1,0 +1,4 @@
+.subckt ihpinv IN OUT VDD VSS
+XM1 OUT IN VSS VSS sg13_lv_nmos W=1u L=0.13u
+XM2 OUT IN VDD VDD sg13_lv_pmos W=2u L=0.13u
+.ends ihpinv

@@ -1,0 +1,6 @@
+* 1:1 NMOS current mirror, sky130A, 4 fingers each: A B B A B A A B.
+* complexity: 2 MOS, 3 nets
+.subckt match_cmirror_1to1_nf4 VSS IREF IOUT
+XM1 IREF IREF VSS VSS sky130_fd_pr__nfet_01v8 L=1 W=8 nf=4
+XM2 IOUT IREF VSS VSS sky130_fd_pr__nfet_01v8 L=1 W=8 nf=4
+.ends

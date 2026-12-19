@@ -1,0 +1,13 @@
+* 1.2 V MOS-only reference on sky130A: a short-channel NMOS diode at its low-TC current.
+* IBIAS (20 uA source) -> NMOS mirror M0:M1 (1:3) -> PMOS mirror M2:M3 (1:1) -> diode M4.
+* M4 = nfet_01v8 L=0.15 W=0.42 at ~66 uA: velocity saturation moves the zero-TC gate voltage
+* up to ~1.2 V, so the single diode drop is the reference. The PMOS mirror is sized so M3
+* stays saturated at 1.62 V (VDD - VREF = 0.42 V).
+* complexity: 5 MOS, 5 nets
+.subckt vref_cmos_sky130 VDD VSS VREF IBIAS
+XM0 IBIAS IBIAS VSS VSS sky130_fd_pr__nfet_01v8 L=2 W=4 nf=2
+XM1 pm IBIAS VSS VSS sky130_fd_pr__nfet_01v8 L=2 W=12 nf=2
+XM2 pm pm VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=64 nf=8
+XM3 VREF pm VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=64 nf=8
+XM4 VREF VREF VSS VSS sky130_fd_pr__nfet_01v8 L=0.15 W=0.42 nf=1
+.ends

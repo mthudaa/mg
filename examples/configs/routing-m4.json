@@ -1,0 +1,8 @@
+{
+  "router": {
+    "device_connection_layers": ["met1", "met2"],
+    "routing_layers": ["met2", "met3", "met4"],
+    "access_layer": "met3",
+    "supply_rail_layer": "met4"
+  }
+}

@@ -1,0 +1,15 @@
+* Charge redistribution array. Reset common top plate to vcm before a conversion.
+.subckt cdac8 vdd vss reset resetb vcm top d0 d1 d2 d3 d4 d5 d6 d7
+XM1 top reset vcm vss nfet_03v3 L=0.5u W=4u nf=1
+XM2 top resetb vcm vdd pfet_03v3 L=0.5u W=8u nf=1
+XC0 top d0 cap_mim_2f0_m4m5_noshield c_width=5u c_length=5u
+XC1 top d1 cap_mim_2f0_m4m5_noshield c_width=5u c_length=9.36u
+XC2 top d2 cap_mim_2f0_m4m5_noshield c_width=10u c_length=9.61u
+XC3 top d3 cap_mim_2f0_m4m5_noshield c_width=10u c_length=19.52u
+XC4 top d4 cap_mim_2f0_m4m5_noshield c_width=20u c_length=19.82u
+XC5 top d5 cap_mim_2f0_m4m5_noshield c_width=20u c_length=39.95u
+XC6 top d6 cap_mim_2f0_m4m5_noshield c_width=40u c_length=40.23u
+XC7 top d7 cap_mim_2f0_m4m5_noshield c_width=40u c_length=80.73u
+XC8 top vss cap_mim_2f0_m4m5_noshield c_width=5u c_length=5u
+XC9 top resetb cap_mim_2f0_m4m5_noshield c_width=5u c_length=8.8u
+.ends

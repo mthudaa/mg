@@ -1,0 +1,336 @@
+{
+  "schema": "mg.pdk/1",
+  "name": "ihp-sg13cmos5l",
+  "family": "sg13cmos5l",
+  "aliases": [
+    "sg13cmos5l",
+    "sg13cmos",
+    "ihp-sg13cmos"
+  ],
+  "description": "IHP SG13CMOS5L 130 nm CMOS, 5 metals. Explicit PDK selection for shared models. Native flat MOS, resistor, capacitor and bipolar layout using Magic PCells.",
+  "glayout_pdk": null,
+  "routing_policy": {
+    "routing_layers": ["met2", "met3", "met4"],
+    "access_layer": "met3",
+    "supply_rail_layer": "met4",
+    "direction_mode": "preferred"
+  },
+  "macro": {
+    "boundary_layer": [189, 4],
+    "supply_access_envelope_um": 1.2,
+    "orientations": ["N", "S", "FN", "FS"],
+    "guardring_modes": ["ordinary"]
+  },
+  "std_cell_library": "sg13cmos5l_stdcell",
+  "manufacturing_grid_um": 0.005,
+  "supply": {
+    "nominal_v": 1.2,
+    "min_v": 1.08,
+    "max_v": 1.32,
+    "devices_v": "1.2 V LV and 3.3 V HV. LV range is a benchmark sweep."
+  },
+  "units": "SI suffixes for width and length, e.g. w=1u l=0.13u",
+  "conventions": {
+    "instance_prefix": {
+      "nmos": "XM",
+      "pmos": "XM",
+      "res": "XR",
+      "cap": "XC",
+      "bjt": "XQ"
+    },
+    "ground_names": [
+      "VSS",
+      "GND",
+      "VGND",
+      "0"
+    ],
+    "supply_names": [
+      "VDD",
+      "VPWR",
+      "VCC"
+    ],
+    "fingers": "ng"
+  },
+  "devices": {
+    "sg13_lv_nmos": {
+      "kind": "nmos",
+      "terminals": [
+        "d",
+        "g",
+        "s",
+        "b"
+      ],
+      "layout": true,
+      "sim": "mos",
+      "w_min_um": 0.15,
+      "l_min_um": 0.13,
+      "body_net": "ground",
+      "params": [
+        "w",
+        "l",
+        "ng",
+        "m"
+      ]
+    },
+    "sg13_lv_pmos": {
+      "kind": "pmos",
+      "terminals": [
+        "d",
+        "g",
+        "s",
+        "b"
+      ],
+      "layout": true,
+      "sim": "mos",
+      "w_min_um": 0.15,
+      "l_min_um": 0.13,
+      "body_net": "supply",
+      "params": [
+        "w",
+        "l",
+        "ng",
+        "m"
+      ]
+    },
+    "sg13_hv_nmos": {
+      "kind": "nmos",
+      "terminals": [
+        "d",
+        "g",
+        "s",
+        "b"
+      ],
+      "layout": true,
+      "sim": "hv",
+      "w_min_um": 0.15,
+      "l_min_um": 0.45,
+      "body_net": "ground",
+      "params": [
+        "w",
+        "l",
+        "ng",
+        "m"
+      ]
+    },
+    "sg13_hv_pmos": {
+      "kind": "pmos",
+      "terminals": [
+        "d",
+        "g",
+        "s",
+        "b"
+      ],
+      "layout": true,
+      "sim": "hv",
+      "w_min_um": 0.15,
+      "l_min_um": 0.4,
+      "body_net": "supply",
+      "params": [
+        "w",
+        "l",
+        "ng",
+        "m"
+      ]
+    },
+    "rsil": {
+      "kind": "res",
+      "terminals": [
+        "1",
+        "2",
+        "bn"
+      ],
+      "layout": true,
+      "sim": "res"
+    },
+    "rppd": {
+      "kind": "res",
+      "terminals": [
+        "1",
+        "2",
+        "bn"
+      ],
+      "layout": true,
+      "sim": "res"
+    },
+    "rhigh": {
+      "kind": "res",
+      "terminals": [
+        "1",
+        "2",
+        "bn"
+      ],
+      "layout": true,
+      "sim": "res"
+    },
+    "cap_cmomi": {
+      "kind": "cap",
+      "terminals": [
+        "plus",
+        "minus"
+      ],
+      "layout": false,
+      "sim": "cap"
+    },
+    "cap_cmomf": {
+      "kind": "cap",
+      "terminals": [
+        "plus",
+        "minus"
+      ],
+      "layout": true,
+      "sim": "cap"
+    },
+    "pnpMPA": {
+      "kind": "bjt",
+      "terminals": [
+        "c",
+        "b",
+        "e"
+      ],
+      "layout": true,
+      "sim": "bjt"
+    },
+    "sg13_moscap_n": {
+      "kind": "cap",
+      "terminals": [
+        "g",
+        "sub"
+      ],
+      "layout": false,
+      "sim": "moscap"
+    },
+    "sg13_moscap_p": {
+      "kind": "cap",
+      "terminals": [
+        "g",
+        "nw"
+      ],
+      "layout": false,
+      "sim": "moscap"
+    }
+  },
+  "ngspice": {
+    "model_file": "libs.tech/ngspice/models/cornerMOSlv.lib",
+    "corners": [
+      "tt",
+      "ff",
+      "ss",
+      "sf",
+      "fs"
+    ],
+    "default_corner": "tt",
+    "corner_aliases": {
+      "typical": "tt"
+    },
+    "sections": {
+      "mos": {
+        "file": "cornerMOSlv.lib",
+        "pattern": "mos_{corner}",
+        "corners": [
+          "tt",
+          "ff",
+          "ss",
+          "sf",
+          "fs"
+        ]
+      },
+      "hv": {
+        "file": "cornerMOShv.lib",
+        "pattern": "mos_{corner}",
+        "corners": [
+          "tt",
+          "ff",
+          "ss",
+          "sf",
+          "fs"
+        ]
+      },
+      "res": {
+        "file": "cornerRES.lib",
+        "pattern": "res_typ",
+        "corners": [
+          "tt"
+        ]
+      },
+      "cap": {
+        "file": "cornerCAP.lib",
+        "pattern": "cap_typ",
+        "corners": [
+          "tt"
+        ]
+      },
+      "moscap": {
+        "file": "cornerMOSCAP.lib",
+        "pattern": "moscap_tt",
+        "corners": [
+          "tt"
+        ]
+      },
+      "bjt": {
+        "file": "cornerPNP.lib",
+        "pattern": "typ",
+        "corners": [
+          "tt"
+        ]
+      }
+    },
+    "osdi": [
+      "psp103",
+      "psp103_nqs",
+      "r3_cmc",
+      "mosvar",
+      "cap_cmomi",
+      "cap_cmomf"
+    ]
+  },
+  "verification": {
+    "drc_engines": [
+      "magic",
+      "klayout"
+    ],
+    "drc_primary": "klayout",
+    "klayout_deck": "libs.tech/klayout/tech/drc/ihp-sg13cmos5l.drc"
+  },
+  "layer_map": {
+    "met1": {
+      "kind": "metal",
+      "physical": "Metal1",
+      "gds": [
+        8,
+        0
+      ]
+    },
+    "met2": {
+      "kind": "metal",
+      "physical": "Metal2",
+      "gds": [
+        10,
+        0
+      ]
+    },
+    "met3": {
+      "kind": "metal",
+      "physical": "Metal3",
+      "gds": [
+        30,
+        0
+      ]
+    },
+    "met4": {
+      "kind": "metal",
+      "physical": "Metal4",
+      "gds": [
+        50,
+        0
+      ]
+    },
+    "met5": {
+      "kind": "metal",
+      "physical": "TopMetal1",
+      "gds": [
+        126,
+        0
+      ]
+    }
+  }
+}

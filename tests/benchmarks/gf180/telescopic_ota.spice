@@ -1,0 +1,12 @@
+* GF180 3.3 V qualification input
+.subckt telescopic_ota vdd vss inn inp outp outn vb vcn vcp
+XM1 tail vb vss vss nfet_03v3 L=1u W=2u nf=2
+XM2 xp inp tail vss nfet_03v3 L=1u W=2u nf=2
+XM3 outp vcn xp vss nfet_03v3 L=1u W=2u nf=2
+XM4 outp vcp zp vdd pfet_03v3 L=1u W=4u nf=2
+XM5 zp outp vdd vdd pfet_03v3 L=1u W=4u nf=2
+XM6 xn inn tail vss nfet_03v3 L=1u W=2u nf=2
+XM7 outn vcn xn vss nfet_03v3 L=1u W=2u nf=2
+XM8 outn vcp zn vdd pfet_03v3 L=1u W=4u nf=2
+XM9 zn outp vdd vdd pfet_03v3 L=1u W=4u nf=2
+.ends

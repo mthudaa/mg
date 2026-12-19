@@ -1,0 +1,5 @@
+.subckt hbt_triplet C B E VSS
+XQ1 C B E VSS npn13G2 we=70n le=0.9u
+XQ2 C B E VSS npn13G2l we=70n le=1u
+XQ3 C B E VSS npn13G2v we=120n le=1u
+.ends hbt_triplet

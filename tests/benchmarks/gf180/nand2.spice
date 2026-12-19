@@ -1,0 +1,7 @@
+* GF180 3.3 V qualification input
+.subckt nand2 vdd vss a b y
+XM1 y a vdd vdd pfet_03v3 L=1u W=4u nf=1
+XM2 y b vdd vdd pfet_03v3 L=1u W=4u nf=1
+XM3 y a x vss nfet_03v3 L=1u W=2u nf=1
+XM4 x b vss vss nfet_03v3 L=1u W=2u nf=1
+.ends

@@ -1,0 +1,689 @@
+{
+  "$comment": "SOURCE OF TRUTH. Canonical agent-integration manifest for the Microelectronic Block Generator. Edited by hand; consumed by scripts/sync_agent_tools.py to generate the OpenCode, Claude Code and Codex adapters, the generic .agents/skills tree, the MCP client configs and the AGENTS.md index. JSON is used because it is the only zero-dependency format available on every interpreter in this repository (the root .venv lacks PyYAML, the chipathon .venv lacks tomllib).",
+  "schema_version": 1,
+  "project": {
+    "name": "Microelectronic Block Generator",
+    "slug": "mg",
+    "extension_prefix": "mbg-",
+    "framework": "gLayout + gdsfactory",
+    "pdk": "gf180mcuD",
+    "core_utilities": "src/mg",
+    "generated_designs": "~/mg",
+    "shared_instructions": "AGENTS.md",
+    "package": "mg"
+  },
+  "platforms": {
+    "opencode": {
+      "version_tested": "1.18.18",
+      "skills_dir": ".opencode/skills",
+      "skill_file": "SKILL.md",
+      "commands_dir": ".opencode/commands",
+      "agents_dir": ".opencode/agents",
+      "instructions_file": "AGENTS.md",
+      "supports": [
+        "skills",
+        "commands",
+        "agents",
+        "code_tools",
+        "repo_permissions",
+        "mcp"
+      ],
+      "generated": [
+        "skills",
+        "commands"
+      ]
+    },
+    "claude": {
+      "version_tested": "2.1.235",
+      "skills_dir": ".claude/skills",
+      "skill_file": "SKILL.md",
+      "commands_dir": ".claude/commands",
+      "agents_dir": ".claude/agents",
+      "instructions_file": "CLAUDE.md",
+      "settings_file": ".claude/settings.json",
+      "supports": [
+        "skills",
+        "commands",
+        "agents",
+        "repo_permissions",
+        "hooks",
+        "mcp"
+      ],
+      "generated": [
+        "skills",
+        "commands",
+        "instructions"
+      ]
+    },
+    "codex": {
+      "version_tested": "0.148.0",
+      "plugin_root": "plugins/mbg-analog",
+      "plugin_manifest": "plugins/mbg-analog/.codex-plugin/plugin.json",
+      "skills_dir": "plugins/mbg-analog/skills",
+      "skill_file": "SKILL.md",
+      "marketplace_file": ".agents/plugins/marketplace.json",
+      "marketplace_name": "mg-local",
+      "instructions_file": "AGENTS.md",
+      "supports": [
+        "skills",
+        "repo_plugin",
+        "marketplace",
+        "mcp"
+      ],
+      "unsupported": [
+        "repo_scoped_commands",
+        "repo_scoped_agents",
+        "repo_scoped_config"
+      ],
+      "generated": [
+        "skills",
+        "plugin_manifest",
+        "marketplace"
+      ]
+    },
+    "agents": {
+      "workflow_skill_aliases": {
+        "source-command-mbg-install": "mbg-install",
+        "source-command-mbg-setup-env": "mbg-setup-env"
+      },
+      "$comment": "Agent Skills standard tree read by Codex, OpenCode, Pi, DeepSeek-based agents (Deep Code) and other harnesses that follow AGENTS.md. Every canonical skill is generated here.",
+      "skills_dir": ".agents/skills",
+      "skill_file": "SKILL.md",
+      "instructions_file": "AGENTS.md",
+      "generated": [
+        "skills"
+      ]
+    }
+  },
+  "capabilities": {
+    "analyze_spice": {
+      "summary": "Parse SPICE subcircuits, enumerate devices, nets and terminals, and trace connectivity.",
+      "class": "READ-ONLY",
+      "skill": "mbg-repo-analysis",
+      "entry_point": "mg.spice_parser.parse_netlist_with_pdk",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "audit_ai_experiment": {
+      "summary": "Audit an AI experiment record for reproducibility, bounded refinement and evidence.",
+      "class": "READ-ONLY",
+      "skill": "mbg-ai-experiment-audit",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "author_extension": {
+      "summary": "Create or review agent skills, commands and tools using the project authoring standard.",
+      "class": "GENERATING",
+      "skill": "mbg-extension-authoring",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "compare_layout_results": {
+      "summary": "Compare a new layout run against a preserved baseline without overwriting it.",
+      "class": "READ-ONLY",
+      "skill": "mbg-design-regression",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "debug_placement": {
+      "summary": "Inspect placement: matching, symmetry, overlap, pin access, reserved zones, congestion.",
+      "class": "READ-ONLY",
+      "skill": "mbg-placement-debug",
+      "entry_point": "mg.placement_engine",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "debug_routing": {
+      "summary": "Trace nets, inspect vias and metal usage, and detect shorts, opens and route conflicts.",
+      "class": "READ-ONLY",
+      "skill": "mbg-routing-debug",
+      "entry_point": "mg.router",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "generate_views": {
+      "summary": "Emit LEF, Liberty, Verilog and a views manifest alongside the GDS for every module.",
+      "class": "GENERATING",
+      "skill": "mbg-spice-to-gds",
+      "entry_point": "mg.outputs.write_all",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "inspect_generated_designs": {
+      "summary": "Read previous results in experiments/results as evidence and regression baselines.",
+      "class": "READ-ONLY",
+      "skill": "mbg-design-regression",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "inspect_repository": {
+      "summary": "Map the repository, trace the active execution path, and separate active from legacy code.",
+      "class": "READ-ONLY",
+      "skill": "mbg-repo-analysis",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "install_agents": {
+      "summary": "Register the agent integrations for OpenCode, Claude Code and Codex \u2014 repo-scoped, or user-wide so /mbg-* works from any directory.",
+      "class": "MUTATING",
+      "skill": "mbg-setup",
+      "command": "./install.sh --stage agents",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "integrate_modules": {
+      "summary": "Collect generated modules into a LibreLane macro integration with info.yaml and lvs_config.json.",
+      "class": "GENERATING",
+      "skill": "mbg-spice-to-gds",
+      "command": "python3 scripts/integrate_modules.py --librelane",
+      "entry_point": "mg.integrate.integrate",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "run_drc": {
+      "summary": "Run Magic DRC on a GDS and interpret the error tiles.",
+      "class": "GENERATING",
+      "skill": "mbg-ic-verify",
+      "entry_point": "mg.checks.run_drc",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "run_lvs": {
+      "summary": "Run netgen LVS against the source netlist and interpret topology, property and pin results.",
+      "class": "GENERATING",
+      "skill": "mbg-ic-verify",
+      "entry_point": "mg.checks.run_lvs",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "run_pex": {
+      "summary": "Run parasitic extraction and produce a post-layout netlist.",
+      "class": "GENERATING",
+      "skill": "mbg-ic-verify",
+      "entry_point": "mg.checks.run_pex",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "run_simulation": {
+      "summary": "Run ngspice on a netlist and parse the raw output into usable data.",
+      "class": "GENERATING",
+      "skill": "mbg-spice-sim",
+      "entry_point": "mg.simulation.run_spice",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "setup_environment": {
+      "summary": "Install or repair the whole environment with ./install.sh \u2014 Python, GF180MCU PDK, Magic/netgen/KLayout, and the $MG_HOME (~/.mg) shell integration and mg launchers \u2014 and report the toolchain and PDK.",
+      "class": "MUTATING",
+      "skill": "mbg-setup",
+      "command": "./install.sh",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "simulate_analyses": {
+      "summary": "Operating point, DC, AC, transient, Monte Carlo and FFT via mg.analysis.Testbench.",
+      "class": "GENERATING",
+      "skill": "mbg-spice-sim",
+      "entry_point": "mg.analysis.Testbench",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "spice_to_gds": {
+      "summary": "Generate physically checked GDSII from flat or parameterized hierarchical SPICE on four PDKs, with hybrid weighted placement, peripheral passive arrays, Unified, DesignContext and SG13 routing.",
+      "class": "GENERATING",
+      "skill": "mbg-spice-to-gds",
+      "entry_point": "mg.pipeline.spice_to_gds_with_checks",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "sync_agent_metadata": {
+      "summary": "Rescan the repository, refresh the project index and regenerate all platform adapters.",
+      "class": "GENERATING",
+      "command": "python3 scripts/sync_agent_tools.py",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "verify_connectivity": {
+      "summary": "Compare physical connectivity against the SPICE netlist before external signoff.",
+      "class": "READ-ONLY",
+      "skill": "mbg-routing-debug",
+      "entry_point": "mg.connectivity.verify",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "run_design_flow": {
+      "summary": "Run the two-loop design flow: pre-layout optimisation, then PEX-aware post-layout optimisation against target specifications.",
+      "class": "WRITE",
+      "skill": "mbg-pex-aware-flow",
+      "entry_point": "mg.flow.DesignFlow.run",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "evaluate_specifications": {
+      "summary": "Evaluate measured metrics against target specs and quantify pre-layout vs post-layout degradation.",
+      "class": "READ-ONLY",
+      "skill": "mbg-pex-aware-flow",
+      "entry_point": "mg.specs.evaluate_specs",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "simulate_extracted_netlist": {
+      "summary": "Simulate the PEX-extracted netlist \u2014 a stage separate from PEX extraction.",
+      "class": "READ-ONLY",
+      "skill": "mbg-pex-aware-flow",
+      "entry_point": "mg.flow_runtime.make_hooks",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "run_full_auto": {
+      "summary": "Run bounded pre-layout and post-extraction optimization on supplied SPICE and explicit specifications.",
+      "class": "WRITE",
+      "skill": "mbg-pex-aware-flow",
+      "entry_point": "mg.full_auto.run_full_auto",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "signoff_gate": {
+      "summary": "Evaluate the explicit tapeout-ready gate; unevaluated conditions report NOT RUN and never count as passed.",
+      "class": "READ-ONLY",
+      "skill": "mbg-pex-aware-flow",
+      "entry_point": "mg.full_auto.SignoffGate",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "work_economically": {
+      "summary": "Work in this repository without exhausting the context window: resolve the repo from $MG_ROOT, index before reading, never poll git state, and climb the verification ladder cheapest-first.",
+      "class": "READ-ONLY",
+      "skill": "mbg-context-economy",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "standalone_devices": {
+      "summary": "Discover and generate individual GF180MCU-D, SKY130A and IHP SG13 PDK cells and planar devices with reusable ngspice-tested planar SPICE subcircuits and libraries.",
+      "class": "GENERATING",
+      "skill": "mbg-agent-interface",
+      "command": "scripts/mg device generate",
+      "entry_point": "mg.agent.handlers.device.generate",
+      "platforms": {"opencode": true, "claude": true, "codex": true}
+    },
+    "centroid_bundles": {
+      "summary": "Generate a routed common-centroid group using explicit MOS fingers or passive unit cells with dual DRC, LVS and full RC extraction.",
+      "class": "GENERATING",
+      "skill": "mbg-spice-to-gds",
+      "command": "scripts/mg device centroid",
+      "entry_point": "mg.agent.handlers.device.centroid",
+      "platforms": {"opencode": true, "claude": true, "codex": true}
+    },
+    "device_characterization": {
+      "summary": "Characterize one device or the default catalogue per PDK with dual DRC, device or interconnect LVS, RC extraction and ngspice curves.",
+      "class": "GENERATING",
+      "skill": "mbg-agent-interface",
+      "command": "scripts/mg device characterize",
+      "entry_point": "mg.agent.handlers.device.characterize",
+      "platforms": {"opencode": true, "claude": true, "codex": true}
+    },
+    "planar_functional": {
+      "summary": "Measure planar device operation using GDS-based openEMS multiport sweeps, single-frequency SPICE fits and a separate MOM AC test.",
+      "class": "GENERATING",
+      "skill": "mbg-agent-interface",
+      "command": "scripts/mg device functional",
+      "entry_point": "mg.agent.handlers.device.functional",
+      "platforms": {"opencode": true, "claude": true, "codex": true}
+    },
+    "inductor_generator": {
+      "summary": "Generate a GF180MCU-D spiral with dual DRC, extracted RC, ngspice checks and a local openEMS one-port FDTD sweep.",
+      "class": "GENERATING",
+      "skill": "mbg-agent-interface",
+      "command": "scripts/mg inductor generate",
+      "entry_point": "mg.agent.handlers.inductor.generate",
+      "platforms": {"opencode": true, "claude": true, "codex": true}
+    },
+    "ip_package": {
+      "summary": "Create, catalog and validate versioned analog, digital and mixed-signal IP packages across all four PDKs with PDK build metadata and archived dependencies.",
+      "class": "GENERATING",
+      "skill": "mbg-harden-macro",
+      "command": "scripts/mg ip generate",
+      "entry_point": "mg.agent.handlers.ip.generate",
+      "platforms": {"opencode": true, "claude": true, "codex": true}
+    },
+    "rtl_to_gds": {
+      "summary": "Harden clocked RTL in LibreLane with physical checks and STA. All four PDKs export digital and mixed-signal IP using native cells and verified SPICE macros.",
+      "class": "GENERATING",
+      "skill": "mbg-harden-macro",
+      "command": "scripts/mg rtl generate",
+      "entry_point": "mg.agent.handlers.rtl.generate",
+      "platforms": {"opencode": true, "claude": true, "codex": true}
+    },
+    "interactive_placement": {
+      "summary": "Edit placement slots and lock devices while retaining rigid groups. Inspect pin access and pre-route wire estimates, then reuse the hints for verified RC search.",
+      "class": "GENERATING",
+      "skill": "mbg-agent-interface",
+      "command": "scripts/mg layout edit",
+      "entry_point": "mg.agent.handlers.layout.edit",
+      "platforms": {"opencode": true, "claude": true, "codex": true}
+    },
+    "placement_optimization": {
+      "summary": "Local free-placement area search with rerouting and fresh PEX; area_rc retains baseline RC guardrails. Explicit limits, matching, isolation and physical gates remain mandatory.",
+      "class": "GENERATING",
+      "skill": "mbg-agent-interface",
+      "command": "scripts/mg layout optimize",
+      "entry_point": "mg.placement_opt.runtime.optimize",
+      "platforms": {"opencode": true, "claude": true, "codex": true}
+    },
+    "agent_cli": {
+      "summary": "Drive every stage (check, simulate, measure, layout, verify, flow) from one command line that prints one JSON result envelope per call.",
+      "class": "GENERATING",
+      "skill": "mbg-agent-interface",
+      "command": "scripts/mg tools",
+      "entry_point": "mg.agent.cli.main",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "mcp_server": {
+      "summary": "Serve the same tools over the Model Context Protocol (stdio) for any MCP-capable harness.",
+      "class": "GENERATING",
+      "skill": "mbg-agent-interface",
+      "command": "scripts/mg mcp",
+      "entry_point": "mg.agent.mcp.serve",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "project_templates": {
+      "summary": "List the editable manual SPICE templates and their circuit ports.",
+      "class": "READ-ONLY",
+      "skill": "mbg-agent-interface",
+      "command": "scripts/mg project templates",
+      "entry_point": "mg.agent.handlers.project.templates",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "project_init": {
+      "summary": "Create a manual SPICE project with PDK-specific models, editable run arguments and a guide.",
+      "class": "GENERATING",
+      "skill": "mbg-agent-interface",
+      "command": "scripts/mg project init",
+      "entry_point": "mg.agent.handlers.project.init",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "check_netlist": {
+      "summary": "Static netlist checks against the PDK catalogue before simulation or layout: models, units, size limits, body ties, layout support, complexity ceiling.",
+      "class": "READ-ONLY",
+      "skill": "mbg-agent-interface",
+      "command": "scripts/mg netlist check",
+      "entry_point": "mg.netlist_check.check_netlist",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "measure_reference": {
+      "summary": "Characterise a voltage reference across temperature, supply, corners and bias current and evaluate it against a specification.",
+      "class": "GENERATING",
+      "skill": "mbg-voltage-reference",
+      "command": "scripts/mg measure vref",
+      "entry_point": "mg.measure.measure_vref",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "pdk_profiles": {
+      "summary": "Declarative PDK profiles (gf180mcuD default, sky130A, ihp-sg13g2, ihp-sg13cmos5l): device catalogue, model sections, sign-off decks.",
+      "class": "READ-ONLY",
+      "skill": "mbg-agent-interface",
+      "command": "scripts/mg pdk info",
+      "entry_point": "mg.pdk_profile.load",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "qualify_custom_ip": {
+      "summary": "Package full-RC views for GF180, SKY130 and both IHP processes and qualify them with RTL and native standard cells.",
+      "class": "GENERATING",
+      "skill": "mbg-harden-macro",
+      "entry_point": "mg.agent.handlers.ip.qualify",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    },
+    "harden_macro": {
+      "summary": "Generate GF180 guarded macros with configurable physical pins and validated integration views.",
+      "class": "GENERATING",
+      "skill": "mbg-harden-macro",
+      "entry_point": "mg.pipeline.spice_to_gds_with_checks",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": true
+      }
+    }
+  },
+  "workflows": {
+    "mbg-review-ai-experiment": {
+      "summary": "Review an AI experiment record for reproducibility and evidence.",
+      "agent": "plan",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": false
+      }
+    },
+    "mbg-review-extension": {
+      "summary": "Review an agent extension against the project authoring and safety rules.",
+      "agent": "plan",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": false
+      }
+    },
+    "mbg-new-skill": {
+      "summary": "Scaffold a new canonical skill under .ai/skills and resync all platforms.",
+      "agent": "build",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": false
+      }
+    },
+    "mbg-new-command": {
+      "summary": "Scaffold a new canonical workflow under .ai/workflows and resync all platforms.",
+      "agent": "build",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": false
+      }
+    },
+    "mbg-new-tool": {
+      "summary": "Create a safe OpenCode custom tool using the project authoring standard.",
+      "agent": "build",
+      "platforms": {
+        "opencode": true,
+        "claude": false,
+        "codex": false
+      }
+    },
+    "mbg-harden-macro": {
+      "summary": "Harden a guarded GF180 macro and validate its physical interface and integration bundle.",
+      "agent": "build",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": false
+      }
+    },
+    "mbg-ams-mcu": {
+      "summary": "Qualify the GF180 mixed-signal MCU with explicit physical, converter and system gates.",
+      "agent": "build",
+      "platforms": {
+        "opencode": true,
+        "claude": true,
+        "codex": false
+      }
+    }
+  },
+  "index_targets": {
+    "framework_utils": {
+      "root": "src/mg",
+      "glob": "*.py"
+    },
+    "placement_modules": {
+      "root": "src/mg",
+      "match": [
+        "placement",
+        "placement_engine",
+        "power"
+      ]
+    },
+    "routing_modules": {
+      "root": "src/mg",
+      "match": [
+        "routing",
+        "router",
+        "connectivity"
+      ]
+    },
+    "pdk_modules": {
+      "root": "src/mg",
+      "match": [
+        "pdk_rules",
+        "pdk_devices"
+      ]
+    },
+    "spice_modules": {
+      "root": "src/mg",
+      "match": [
+        "spice_parser",
+        "simulation"
+      ]
+    },
+    "verification_modules": {
+      "root": "src/mg",
+      "match": [
+        "checks",
+        "connectivity"
+      ]
+    },
+    "tests": {
+      "root": "tests",
+      "glob": "test_*.py"
+    },
+    "generated_designs": {
+      "root": "experiments/results",
+      "dirs_only": true
+    }
+  },
+  "mcp": {
+    "$comment": "One stdio MCP server for every harness: `scripts/mg mcp` (zero dependencies; each call runs the mg CLI). Project-scoped client configs are generated from this block. OpenCode's entry lives in the hand-maintained opencode.jsonc.",
+    "server_name": "mg",
+    "command": "scripts/mg",
+    "args": [
+      "mcp"
+    ],
+    "tool_timeout_sec": 1800,
+    "configs": {
+      "claude": ".mcp.json",
+      "codex": ".codex/config.toml",
+      "cursor": ".cursor/mcp.json",
+      "gemini": ".gemini/settings.json"
+    }
+  }
+}

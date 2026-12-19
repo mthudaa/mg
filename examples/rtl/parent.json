@@ -1,0 +1,38 @@
+{
+  "schema": "mg.composition/1",
+  "pdk": "gf180mcuD",
+  "name": "monitor_top",
+  "die_area": [0, 0, 320, 320],
+  "clock": {"port": "clk", "period_ns": 50},
+  "ports": [
+    {"name": "clk", "kind": "digital", "direction": "input"},
+    {"name": "reset", "kind": "digital", "direction": "input"},
+    {"name": "enable", "kind": "digital", "direction": "input"},
+    {"name": "observed", "kind": "digital", "direction": "output"},
+    {"name": "vdd", "kind": "power", "direction": "inout"},
+    {"name": "vss", "kind": "ground", "direction": "inout"}
+  ],
+  "nets": [{"name": "divided", "kind": "digital"}],
+  "children": [
+    {
+      "instance": "u_div",
+      "manifest": "mbg_divider.views.json",
+      "placement": {"location": [80, 80], "orientation": "N", "align_power": true},
+      "connections": {"clk": "clk", "reset": "reset", "enable": "enable", "divided": "divided", "VDD": "vdd", "VSS": "vss"}
+    },
+    {
+      "instance": "u_monitor",
+      "rtl": {
+        "module": "monitor",
+        "sources": ["examples/rtl/monitor.v"],
+        "ports": [
+          {"name": "clk", "kind": "digital", "direction": "input"},
+          {"name": "reset", "kind": "digital", "direction": "input"},
+          {"name": "divided", "kind": "digital", "direction": "input"},
+          {"name": "observed", "kind": "digital", "direction": "output"}
+        ]
+      },
+      "connections": {"clk": "clk", "reset": "reset", "divided": "divided", "observed": "observed"}
+    }
+  ]
+}

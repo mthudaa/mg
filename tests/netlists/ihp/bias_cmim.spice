@@ -1,0 +1,7 @@
+.subckt bias_cmim VDD OUT VSS
+XR1 VDD REF VSS rhigh w=1u l=8u
+XR2 VDD OUT VSS rhigh w=1u l=8u
+XM1 REF REF VSS VSS sg13_lv_nmos w=2u l=0.5u ng=2
+XM2 OUT REF VSS VSS sg13_lv_nmos w=2u l=0.5u ng=2
+XC1 OUT VSS cap_cmim w=4u l=4u
+.ends bias_cmim

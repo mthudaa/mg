@@ -1,0 +1,8 @@
+{
+  "array": [{
+    "devices": ["XR1", "XR3", "XR4", "XR2"],
+    "cols": 2,
+    "gap": 2.5,
+    "common_centroid": [["XR1", "XR2"], ["XR3", "XR4"]]
+  }]
+}

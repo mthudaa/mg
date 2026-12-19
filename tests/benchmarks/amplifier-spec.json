@@ -1,0 +1,6 @@
+{
+  "gain_db": {"op": ">=", "target": 35, "unit": "dB"},
+  "ugf_hz": {"op": ">=", "target": 1000000, "unit": "Hz"},
+  "phase_margin_deg": {"op": ">=", "target": 60, "unit": "deg"},
+  "idd_ua": {"op": "<=", "target": 250, "unit": "uA"}
+}

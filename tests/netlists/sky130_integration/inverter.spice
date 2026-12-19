@@ -1,0 +1,9 @@
+* Inverter for the LibreLane integration case suite on sky130A.
+* Same cell name and lower-case ports as tests/netlists/inverter.spice (GF180), so that the one
+* case table (scripts/qualify_macro_integration.py) connects `vdd vss in out` on either PDK.
+* sky130 sizes are unitless microns: W=1 means 1 um. Sizes equal tests/netlists/sky130/inverter.spice.
+* complexity: 2 MOS, 4 nets
+.subckt inverter vdd vss in out
+XM1p out in vdd vdd sky130_fd_pr__pfet_01v8 L=0.5 W=2 nf=1
+XM1n out in vss vss sky130_fd_pr__nfet_01v8 L=0.5 W=1 nf=1
+.ends

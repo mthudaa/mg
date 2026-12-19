@@ -1,0 +1,24 @@
+{
+  "schema": "mg.ams/1",
+  "pdk": "gf180mcuD",
+  "bits": 4,
+  "clock_hz": 1000000,
+  "leaves": {
+    "ams_dac_slice": "projects/ams_mcu8/netlists/ams_dac_slice.spice",
+    "ams_dac_last": "projects/ams_mcu8/netlists/ams_dac_last.spice",
+    "ams_comparator": "projects/ams_mcu8/netlists/ams_comparator.spice",
+    "ams_samplehold": "projects/ams_mcu8/netlists/ams_samplehold.spice",
+    "ams_reference_core": "projects/ams_mcu8/netlists/ams_reference_core.spice",
+    "ams_reference_buffer": "projects/ams_mcu8/netlists/ams_reference_buffer.spice"
+  },
+  "rtl": [
+    "projects/ams_mcu8/rtl/cpu8.sv",
+    "projects/ams_mcu8/rtl/mcu8.sv",
+    "projects/ams_mcu8/rtl/sar4.sv",
+    "projects/ams_mcu8/rtl/sar4_scalar.sv",
+    "projects/ams_mcu8/rtl/mcu8_rom.sv",
+    "projects/ams_mcu8/rtl/mcu8_firmware.sv"
+  ],
+  "std_cell_library": "gf180mcu_as_sc_mcu7t3v3",
+  "pdk_extension": "outputs/ams_mcu8/dependencies/avalon/pdk"
+}

@@ -1,0 +1,70 @@
+{
+  "pins": {
+    "vdd": {
+      "edge": "W"
+    },
+    "vss": {
+      "edge": "E"
+    },
+    "reset": {
+      "direction": "input",
+      "edge": "N",
+      "layer": "met3"
+    },
+    "resetb": {
+      "direction": "input",
+      "edge": "N",
+      "layer": "met3"
+    },
+    "vcm": {
+      "direction": "input",
+      "edge": "N",
+      "layer": "met3"
+    },
+    "d0": {
+      "direction": "input",
+      "edge": "N",
+      "layer": "met3"
+    },
+    "d1": {
+      "direction": "input",
+      "edge": "N",
+      "layer": "met3"
+    },
+    "d2": {
+      "direction": "input",
+      "edge": "N",
+      "layer": "met3"
+    },
+    "d3": {
+      "direction": "input",
+      "edge": "N",
+      "layer": "met3"
+    },
+    "d4": {
+      "direction": "input",
+      "edge": "N",
+      "layer": "met3"
+    },
+    "d5": {
+      "direction": "input",
+      "edge": "N",
+      "layer": "met3"
+    },
+    "d6": {
+      "direction": "input",
+      "edge": "N",
+      "layer": "met3"
+    },
+    "d7": {
+      "direction": "input",
+      "edge": "N",
+      "layer": "met3"
+    },
+    "top": {
+      "direction": "output",
+      "edge": "S",
+      "layer": "met3"
+    }
+  }
+}

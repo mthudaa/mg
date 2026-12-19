@@ -1,0 +1,46 @@
+{
+  "schema": "mg.rtl/1",
+  "pdk": "sky130A",
+  "top": "count",
+  "clock": {
+    "port": "clk",
+    "period_ns": 20
+  },
+  "sources": [
+    "tests/rtl/multi/sky130A.v"
+  ],
+  "die_area": [
+    0,
+    0,
+    160,
+    160
+  ],
+  "spice_macros": [
+    {
+      "netlist": "tests/netlists/sky130/inverter.spice",
+      "instance": "u_custom",
+      "location": [
+        60,
+        70
+      ],
+      "macro_config": {
+        "guardring": "ordinary",
+        "pins": {
+          "VDD": {
+            "edge": "W"
+          },
+          "VSS": {
+            "edge": "E"
+          },
+          "IN": {
+            "direction": "input"
+          },
+          "OUT": {
+            "direction": "output"
+          }
+        }
+      }
+    }
+  ],
+  "testbench": "tests/rtl/multi/tb.v"
+}

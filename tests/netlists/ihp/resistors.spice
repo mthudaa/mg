@@ -1,0 +1,5 @@
+.subckt rchain IN TAP1 TAP2 OUT VSS
+XR1 IN TAP1 VSS rppd w=1u l=4u
+XR2 TAP1 TAP2 VSS rhigh w=1u l=4u
+XR3 TAP2 OUT VSS rsil w=1u l=4u
+.ends rchain

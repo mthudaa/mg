@@ -1,0 +1,13 @@
+* GF180MCU D AMS candidate: ams_comparator
+.lib "{PDK_LIB}" typical
+.subckt ams_comparator vdd vss inp inn out
+XM1 n1 inn tail vdd pfet_03v3 W=8u L=1u nf=2
+XM2 n2 inp tail vdd pfet_03v3 W=8u L=1u nf=2
+XM3 n1 n1 vss vss nfet_03v3 W=4u L=1u nf=1
+XM4 n2 n1 vss vss nfet_03v3 W=4u L=1u nf=1
+XM5 tail vb vdd vdd pfet_03v3 W=4u L=2u nf=1
+XM6 vb vb vdd vdd pfet_03v3 W=4u L=2u nf=1
+XM7 out n2 vss vss nfet_03v3 W=4u L=1u nf=1
+XM8 out vb vdd vdd pfet_03v3 W=2u L=2u nf=1
+XRbias vb vss vss ppolyf_u_1k r_width=1u r_length=125u
+.ends ams_comparator

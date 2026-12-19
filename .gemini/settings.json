@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "mg": {
+      "command": "scripts/mg",
+      "args": [
+        "mcp"
+      ],
+      "timeout": 1800000
+    }
+  },
+  "context": {
+    "fileName": [
+      "AGENTS.md"
+    ]
+  }
+}

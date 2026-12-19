@@ -1,0 +1,10 @@
+* PMOS-input 5T-OTA, sky130A: 4-finger PMOS diff pair (body on VDD) and
+* 4-finger NMOS mirror load, each drawn as one unit array.
+* complexity: 5 MOS, 6 nets
+.subckt match_ota_pmos_in VDD VSS INN INP OUT BIAS
+XM1 OUT1 INN TAIL VDD sky130_fd_pr__pfet_01v8 L=1 W=8 nf=4
+XM2 OUT INP TAIL VDD sky130_fd_pr__pfet_01v8 L=1 W=8 nf=4
+XM3 OUT1 OUT1 VSS VSS sky130_fd_pr__nfet_01v8 L=1 W=4 nf=4
+XM4 OUT OUT1 VSS VSS sky130_fd_pr__nfet_01v8 L=1 W=4 nf=4
+XM5 TAIL BIAS VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=4 nf=2
+.ends

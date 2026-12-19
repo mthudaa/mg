@@ -1,0 +1,21 @@
+* GF180 3.3 V qualification input
+.subckt dff vdd vss d clk q
+XM1 clkb clk vdd vdd pfet_03v3 L=1u W=4u nf=1
+XM2 clkb clk vss vss nfet_03v3 L=1u W=2u nf=1
+XM3 x clk d vdd pfet_03v3 L=1u W=4u nf=1
+XM4 x clkb d vss nfet_03v3 L=1u W=2u nf=1
+XM5 xb x vdd vdd pfet_03v3 L=1u W=4u nf=1
+XM6 xb x vss vss nfet_03v3 L=1u W=2u nf=1
+XM7 m xb vdd vdd pfet_03v3 L=1u W=4u nf=1
+XM8 m xb vss vss nfet_03v3 L=1u W=2u nf=1
+XM9 x clkb m vdd pfet_03v3 L=1u W=4u nf=1
+XM10 x clk m vss nfet_03v3 L=1u W=2u nf=1
+XM11 z clkb m vdd pfet_03v3 L=1u W=4u nf=1
+XM12 z clk m vss nfet_03v3 L=1u W=2u nf=1
+XM13 zb z vdd vdd pfet_03v3 L=1u W=4u nf=1
+XM14 zb z vss vss nfet_03v3 L=1u W=2u nf=1
+XM15 q zb vdd vdd pfet_03v3 L=1u W=4u nf=1
+XM16 q zb vss vss nfet_03v3 L=1u W=2u nf=1
+XM17 z clk q vdd pfet_03v3 L=1u W=4u nf=1
+XM18 z clkb q vss nfet_03v3 L=1u W=2u nf=1
+.ends

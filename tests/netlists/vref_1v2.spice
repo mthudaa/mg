@@ -1,0 +1,18 @@
+* MOS beta-multiplier reference (nominal approximately 1.17 V at 3.3 V).
+*
+* XM3/XM4 mirror gates use diode-connected XM4's drain d2. The NMOS
+* ratio XM2/XM1=2 and triode XM_r establish the nonzero bias current;
+* XM5 copies it into diode-connected output XM6. This is a functional
+* nominal regression fixture, not a precision or temperature-compensated
+* reference specification. Startup is checked with explicit supply ramps.
+* complexity: 7 MOS, 6 nets, max net degree 7
+.lib "{PDK_LIB}" typical
+.subckt vref_1v2 vdd vss vref
+XM3  d1   d2   vdd  vdd  pfet_03v3 L=1.25u W=4u nf=1
+XM4  d2   d2   vdd  vdd  pfet_03v3 L=1.25u W=4u nf=1
+XM5  vref d2   vdd  vdd  pfet_03v3 L=1.25u W=4u nf=1
+XM1  d1   d1   vss  vss  nfet_03v3 L=1.25u W=4u nf=1
+XM2  d2   d1   src2 vss  nfet_03v3 L=1.25u W=8u nf=1
+XM_r src2 vdd  vss  vss  nfet_03v3 L=1.25u W=2.5u nf=1
+XM6  vref vref vss  vss  nfet_03v3 L=1u    W=4u nf=1
+.ends

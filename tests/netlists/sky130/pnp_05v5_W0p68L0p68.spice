@@ -1,0 +1,6 @@
+* Single sky130 vertical PNP (pnp_05v5_W0p68L0p68), the small 0.68 um emitter; collector = substrate.
+* Standalone qualification cell for the fixed-cell layout generator.
+* complexity: 0 MOS, 1 BJT, 3 nets
+.subckt pnp_05v5_W0p68L0p68 E B VSS
+XQ1 VSS B E sky130_fd_pr__pnp_05v5_W0p68L0p68
+.ends

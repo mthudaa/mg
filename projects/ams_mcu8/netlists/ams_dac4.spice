@@ -1,0 +1,35 @@
+* GF180MCU D AMS candidate: ams_dac4
+.lib "{PDK_LIB}" typical
+.subckt ams_dac4 vdd vss vref code0 code1 code2 code3 out
+XS3 vdd vss vref code3 out n2 ams_dac_slice
+XS2 vdd vss vref code2 n2 n1 ams_dac_slice
+XS1 vdd vss vref code1 n1 n0 ams_dac_slice
+XS0 vdd vss vref code0 n0 ams_dac_last
+.ends ams_dac4
+* GF180MCU D AMS candidate: ams_dac_slice
+.subckt ams_dac_slice vdd vss vref code left right
+XM1 bn code vss vss nfet_03v3 W=2u L=0.28u nf=1
+XM2 bn code vdd vdd pfet_03v3 W=4u L=0.28u nf=1
+XM3 sw code vref vss nfet_03v3 W=4u L=0.28u nf=1
+XM4 sw bn vref vdd pfet_03v3 W=4u L=0.28u nf=1
+XM5 sw bn vss vss nfet_03v3 W=4u L=0.28u nf=1
+XM6 sw code vss vdd pfet_03v3 W=4u L=0.28u nf=1
+
+XR1 left br vss ppolyf_u_1k r_width=1u r_length=10u
+XR2 br sw vss ppolyf_u_1k r_width=1u r_length=10u
+XR3 left right vss ppolyf_u_1k r_width=1u r_length=10u
+.ends ams_dac_slice
+* GF180MCU D AMS candidate: ams_dac_last
+.subckt ams_dac_last vdd vss vref code left
+XM1 bn code vss vss nfet_03v3 W=2u L=0.28u nf=1
+XM2 bn code vdd vdd pfet_03v3 W=4u L=0.28u nf=1
+XM3 sw code vref vss nfet_03v3 W=4u L=0.28u nf=1
+XM4 sw bn vref vdd pfet_03v3 W=4u L=0.28u nf=1
+XM5 sw bn vss vss nfet_03v3 W=4u L=0.28u nf=1
+XM6 sw code vss vdd pfet_03v3 W=4u L=0.28u nf=1
+
+XR1 left br vss ppolyf_u_1k r_width=1u r_length=10u
+XR2 br sw vss ppolyf_u_1k r_width=1u r_length=10u
+XR3 left term vss ppolyf_u_1k r_width=1u r_length=10u
+XR4 term vss vss ppolyf_u_1k r_width=1u r_length=10u
+.ends ams_dac_last

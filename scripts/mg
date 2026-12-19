@@ -1,0 +1,24 @@
+#!/bin/sh
+# scripts/mg — run the MG agent CLI from a clone, from any directory.
+#
+# Every harness (Claude Code, Codex, OpenCode, Pi, Gemini CLI, Cursor, a
+# DeepSeek agent, a plain shell) calls this one launcher, so no config file
+# needs an absolute path. It finds the repository from its own location and
+# picks the interpreter: $MG_PYTHON, then $MG_VENV, then <repo>/.venv,
+# then python3. `scripts/mg mcp` serves the same tools over MCP (stdio).
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 2
+root=$(dirname -- "$here")
+MG_PYTHON=${MG_PYTHON-${MBG_PYTHON:-}}
+MG_VENV=${MG_VENV-${MBG_VENV:-}}
+if [ -n "$MG_PYTHON" ]; then
+    py=$MG_PYTHON
+elif [ -n "${MG_VENV:-}" ] && [ -x "$MG_VENV/bin/python" ]; then
+    py=$MG_VENV/bin/python
+elif [ -x "$root/.venv/bin/python" ]; then
+    py=$root/.venv/bin/python
+else
+    py=python3
+fi
+PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH
+exec "$py" -m mg "$@"

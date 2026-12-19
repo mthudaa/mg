@@ -1,0 +1,13 @@
+* Two independently gated, weighted input pairs share diode loads.
+.param width=1u
+.subckt side pos neg bias lo hi vss params: weight=1
+Mlo lo pos tail vss nch w={4*width} l=0.5u nf=2 m=weight
+Mhi hi neg tail vss nch w={4*width} l=0.5u nf=2 m=weight
+Mfoot tail bias vss vss nch w=width l=1u m=weight
+.ends
+.subckt weighted_sum a b c d vb vc lo hi vdd vss
+Xalpha a b vb lo hi vss side
+Xbeta c d vc lo hi vss side weight=2
+Mpl lo lo vdd vdd pch w=4u l=0.5u nf=2
+Mph hi hi vdd vdd pch w=4u l=0.5u nf=2
+.ends

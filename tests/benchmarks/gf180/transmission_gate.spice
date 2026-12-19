@@ -1,0 +1,5 @@
+* GF180 3.3 V qualification input
+.subckt transmission_gate vdd vss a en enb y
+XM1 y enb a vdd pfet_03v3 L=1u W=4u nf=1
+XM2 y en a vss nfet_03v3 L=1u W=2u nf=1
+.ends

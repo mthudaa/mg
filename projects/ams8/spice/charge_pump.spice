@@ -1,0 +1,10 @@
+* Switched charge pump and passive loop filter, active-low sourcing switch.
+.subckt charge_pump vdd vss upb down ctrl
+XM1 p upb vdd vdd pfet_03v3 L=8u W=1u nf=1
+XM2 n down vss vss nfet_03v3 L=8u W=0.5u nf=1
+XR1 p ctrl vss ppolyf_u_1k r_width=1u r_length=120u
+XR2 n ctrl vss ppolyf_u_1k r_width=1u r_length=120u
+XR3 ctrl f vss ppolyf_u_1k r_width=1u r_length=60u
+XC1 f vss cap_mim_2f0_m4m5_noshield c_width=60u c_length=60u
+XC2 ctrl vss cap_mim_2f0_m4m5_noshield c_width=6u c_length=6u
+.ends

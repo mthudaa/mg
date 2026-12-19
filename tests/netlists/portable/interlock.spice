@@ -1,0 +1,18 @@
+* Priority interlock. Y = !(A & EN | BAN), Z = !(B & EN | Y).
+.param base=1u chan=500n
+.subckt branch a en block y vdd vss params: unit=base
+.param wide={2 * unit}
+Mdown y a mid vss nch W={wide} L=chan
+Mtail mid en vss vss nch W=wide L=chan
+Mkill y block vss vss nch W=unit L=chan
+Mhead vdd_mid block vdd vdd pch W={2 * wide} L=chan
+Mup1 y a vdd_mid vdd pch W=wide L=chan
+Mup2 y en vdd_mid vdd pch W=wide L=chan
+.ends branch
+
+.subckt interlock a b en ban y z vdd vss
+Xright b en y z vdd vss branch
++ unit={1.5 * base}
+Xleft a en ban y vdd vss branch
+.ends interlock
+.end

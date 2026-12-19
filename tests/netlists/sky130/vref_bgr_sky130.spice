@@ -1,0 +1,43 @@
+* Banba-style current-mode bandgap on sky130A, 1.8 V (layout qualification).
+* Core: Q1 : Q2 emitter area = 1 : 25 (W0p68L0p68 : W3p40L3p40), PMOS mirror M1/M2/M3
+*   (L=1, W=64, nf=8), diode shunts R1 = R2, PTAT resistor R0, output resistor R3
+*   (all res_xhigh_po_2p85).
+* Regulation: NMOS-input OTA (MN1/MN2, PMOS mirror load MP1/MP2) forces VA = VB. The pair is biased
+*   by the resistor RT, so no external bias is needed and the NMOS inputs work at VA, VB = 0.66-0.9 V.
+* Built-in OTA offset: MP2 = MP1/3, so the loop settles at VA about 45 mV BELOW VB. This is not a
+*   trim. The core has a low-current plateau (VA = VB) and, with a small offset, a second DC
+*   solution on it; random mismatch moves a 3-9 mV offset across zero (8 of 30 seeds did). 45 mV is
+*   far above the OTA input offset (about 3 mV sigma), so no plateau solution survives under
+*   mismatch. The offset is PTAT and is absorbed into R0 and R3.
+* Startup: MSP pulls SU high while VREF is low, MS1 pulls PG low and starts the mirror. MS2 (wide)
+*   pulls SU to ~0 once VREF exceeds an NMOS threshold, MS1 is then off and draws nothing.
+*   No simulator initial-condition or convergence hint is needed to reach the one operating point.
+* Sizing limits found by Monte Carlo (mc_mm_switch=1): the VREF spread is dominated by the mirror
+*   M3:M2 ratio. Mirror and OTA devices much larger than this lowered the spread but made ngspice's
+*   DC solver return non-physical points in temperature sweeps, and larger OTA load devices put a
+*   pole below the loop crossover (oscillation at -40 C). Sigma(VREF) here is about 23 mV.
+* MC: the diode MC (NMOS, TAIL to VSS) clamps the pair tail node. Without it, one Newton step in a
+*   temperature sweep could throw TAIL to MV, where the poly-resistor voltage coefficient makes R
+*   negative, and ngspice kept a non-physical point (3 of 60 seeds). At the normal TAIL (0.2 V) it
+*   carries about 1 nA.
+* complexity: 11 MOS + 2 PNP + 5 R = 18 devices, 10 nets
+.subckt vref_bgr_sky130 VDD VSS VREF
+XM1 VA PG VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=64 nf=8
+XM2 VB PG VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=64 nf=8
+XM3 VREF PG VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=64 nf=8
+XQ1 VSS VSS VA sky130_fd_pr__pnp_05v5_W0p68L0p68
+XQ2 VSS VSS X sky130_fd_pr__pnp_05v5_W3p40L3p40
+XR0 VB X VSS sky130_fd_pr__res_xhigh_po_2p85 w=2.85 l=26
+XR1 VA VSS VSS sky130_fd_pr__res_xhigh_po_2p85 w=2.85 l=77
+XR2 VB VSS VSS sky130_fd_pr__res_xhigh_po_2p85 w=2.85 l=77
+XR3 VREF VSS VSS sky130_fd_pr__res_xhigh_po_2p85 w=2.85 l=78.1
+XRT TAIL VSS VSS sky130_fd_pr__res_xhigh_po_1p41 w=1.41 l=40
+XMN1 D1 VB TAIL VSS sky130_fd_pr__nfet_01v8 L=2 W=48 nf=6
+XMN2 PG VA TAIL VSS sky130_fd_pr__nfet_01v8 L=2 W=48 nf=6
+XMP1 D1 D1 VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=24 nf=3
+XMP2 PG D1 VDD VDD sky130_fd_pr__pfet_01v8 L=1 W=8 nf=1
+XMS1 PG SU VSS VSS sky130_fd_pr__nfet_01v8 L=1 W=1 nf=1
+XMS2 SU VREF VSS VSS sky130_fd_pr__nfet_01v8 L=1 W=10 nf=1
+XMSP SU VSS VDD VDD sky130_fd_pr__pfet_01v8 L=8 W=0.5 nf=1
+XMC TAIL TAIL VSS VSS sky130_fd_pr__nfet_01v8 L=1 W=1 nf=1
+.ends

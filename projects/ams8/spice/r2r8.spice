@@ -1,0 +1,28 @@
+* 8-bit R-2R ladder. All branches use identical unit resistors.
+.subckt r2r8 vss d0 d1 d2 d3 d4 d5 d6 d7 out
+XR1 d0 b0 vss ppolyf_u_1k r_width=1u r_length=10u
+XR2 b0 n0 vss ppolyf_u_1k r_width=1u r_length=10u
+XR3 d1 b1 vss ppolyf_u_1k r_width=1u r_length=10u
+XR4 b1 n1 vss ppolyf_u_1k r_width=1u r_length=10u
+XR5 n1 n0 vss ppolyf_u_1k r_width=1u r_length=10u
+XR6 d2 b2 vss ppolyf_u_1k r_width=1u r_length=10u
+XR7 b2 n2 vss ppolyf_u_1k r_width=1u r_length=10u
+XR8 n2 n1 vss ppolyf_u_1k r_width=1u r_length=10u
+XR9 d3 b3 vss ppolyf_u_1k r_width=1u r_length=10u
+XR10 b3 n3 vss ppolyf_u_1k r_width=1u r_length=10u
+XR11 n3 n2 vss ppolyf_u_1k r_width=1u r_length=10u
+XR12 d4 b4 vss ppolyf_u_1k r_width=1u r_length=10u
+XR13 b4 n4 vss ppolyf_u_1k r_width=1u r_length=10u
+XR14 n4 n3 vss ppolyf_u_1k r_width=1u r_length=10u
+XR15 d5 b5 vss ppolyf_u_1k r_width=1u r_length=10u
+XR16 b5 n5 vss ppolyf_u_1k r_width=1u r_length=10u
+XR17 n5 n4 vss ppolyf_u_1k r_width=1u r_length=10u
+XR18 d6 b6 vss ppolyf_u_1k r_width=1u r_length=10u
+XR19 b6 n6 vss ppolyf_u_1k r_width=1u r_length=10u
+XR20 n6 n5 vss ppolyf_u_1k r_width=1u r_length=10u
+XR21 d7 b7 vss ppolyf_u_1k r_width=1u r_length=10u
+XR22 b7 out vss ppolyf_u_1k r_width=1u r_length=10u
+XR23 out n6 vss ppolyf_u_1k r_width=1u r_length=10u
+XR24 n0 term vss ppolyf_u_1k r_width=1u r_length=10u
+XR25 term vss vss ppolyf_u_1k r_width=1u r_length=10u
+.ends

@@ -1,0 +1,12 @@
+* GF180 3.3 V qualification input
+.subckt ota_two_stage vdd vss inn inp out vb
+XM1 x inn tail vss nfet_03v3 L=1u W=2u nf=2
+XM2 g inp tail vss nfet_03v3 L=1u W=2u nf=2
+XM3 x x vdd vdd pfet_03v3 L=1u W=4u nf=2
+XM4 g x vdd vdd pfet_03v3 L=1u W=4u nf=2
+XM5 tail vb vss vss nfet_03v3 L=1u W=2u nf=2
+XM6 out g vdd vdd pfet_03v3 L=1u W=35u nf=4
+XM7 out vb vss vss nfet_03v3 L=1u W=8u nf=4
+XR1 g comp vss ppolyf_u_1k r_width=1u r_length=15u
+XC1 comp out cap_mim_2f0_m4m5_noshield c_width=25u c_length=25u
+.ends

@@ -1,0 +1,14 @@
+* 5T-OTA.
+*
+* Classic five-transistor OTA: differential pair, current-mirror
+* load, tail current source.
+* External vb drives the tail-current transistor; never leave it floating.
+* complexity: 5 MOS, 8 nets, max net degree 4
+.lib "{PDK_LIB}" typical
+.subckt ota_5t vdd vss inn inp out vb
+XM1 out1 inn tail vss nfet_03v3 L=1u W=2u nf=2
+XM2 out inp tail vss nfet_03v3 L=1u W=2u nf=2
+XM3 out1 out1 vdd vdd pfet_03v3 L=1u W=4u nf=2
+XM4 out out1 vdd vdd pfet_03v3 L=1u W=4u nf=2
+XM5 tail vb vss vss nfet_03v3 L=1u W=2u nf=2
+.ends

@@ -1,0 +1,6 @@
+* res_xhigh_po_0p35, W=0.35 L=5. NOT in the regression matrix: KLayout clean and LVS matches, but Magic rpm.1
+* (cifwidth 1.27 um on the generated RPM/URPM) flags any xhigh_po body narrower than 0.87 um once other
+* geometry is nearby (see sky130A.json devices note); profile layout:false until Magic can pass it.
+.subckt res_xhigh_po_0p35 A B VSS
+XR1 A B VSS sky130_fd_pr__res_xhigh_po_0p35 w=0.35 l=5
+.ends

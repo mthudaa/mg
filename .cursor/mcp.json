@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "mg": {
+      "command": "${workspaceFolder}/scripts/mg",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

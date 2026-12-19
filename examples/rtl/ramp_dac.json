@@ -1,0 +1,154 @@
+{
+  "schema": "mg.composition/1",
+  "pdk": "gf180mcuD",
+  "name": "ramp_dac",
+  "die_area": [
+    0,
+    0,
+    480,
+    320
+  ],
+  "clock": {
+    "port": "clk",
+    "period_ns": 50
+  },
+  "ports": [
+    {
+      "name": "clk",
+      "kind": "digital",
+      "direction": "input"
+    },
+    {
+      "name": "reset",
+      "kind": "digital",
+      "direction": "input"
+    },
+    {
+      "name": "enable",
+      "kind": "digital",
+      "direction": "input"
+    },
+    {
+      "name": "vout",
+      "kind": "analog",
+      "direction": "output"
+    },
+    {
+      "name": "vdd",
+      "kind": "power",
+      "direction": "inout"
+    },
+    {
+      "name": "vss",
+      "kind": "ground",
+      "direction": "inout"
+    }
+  ],
+  "nets": [
+    {
+      "name": "divided",
+      "kind": "digital"
+    },
+    {
+      "name": "code",
+      "kind": "digital",
+      "width": 8
+    }
+  ],
+  "children": [
+    {
+      "instance": "u_div",
+      "manifest": "mbg_divider.views.json",
+      "placement": {
+        "location": [
+          50,
+          80
+        ],
+        "orientation": "N",
+        "align_power": true
+      },
+      "connections": {
+        "clk": "clk",
+        "reset": "reset",
+        "enable": "enable",
+        "divided": "divided",
+        "VDD": "vdd",
+        "VSS": "vss"
+      }
+    },
+    {
+      "instance": "u_ramp",
+      "rtl": {
+        "module": "ramp",
+        "sources": [
+          "examples/rtl/ramp.v"
+        ],
+        "ports": [
+          {
+            "name": "clk",
+            "kind": "digital",
+            "direction": "input"
+          },
+          {
+            "name": "reset",
+            "kind": "digital",
+            "direction": "input"
+          },
+          {
+            "name": "divided",
+            "kind": "digital",
+            "direction": "input"
+          },
+          {
+            "name": "code",
+            "kind": "digital",
+            "width": 8,
+            "direction": "output"
+          }
+        ]
+      },
+      "connections": {
+        "clk": "clk",
+        "reset": "reset",
+        "divided": "divided",
+        "code": "code"
+      }
+    },
+    {
+      "instance": "u_dac",
+      "manifest": "r2r8.views.json",
+      "placement": {
+        "location": [
+          260,
+          115
+        ],
+        "orientation": "N",
+        "align_power": true
+      },
+      "pin_kinds": {
+        "out": "analog",
+        "d0": "digital",
+        "d1": "digital",
+        "d2": "digital",
+        "d3": "digital",
+        "d4": "digital",
+        "d5": "digital",
+        "d6": "digital",
+        "d7": "digital"
+      },
+      "connections": {
+        "vdd": "vdd",
+        "vss": "vss",
+        "out": "vout",
+        "d0": "code[0]",
+        "d1": "code[1]",
+        "d2": "code[2]",
+        "d3": "code[3]",
+        "d4": "code[4]",
+        "d5": "code[5]",
+        "d6": "code[6]",
+        "d7": "code[7]"
+      }
+    }
+  ]
+}

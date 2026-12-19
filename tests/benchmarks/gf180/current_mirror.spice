@@ -1,0 +1,5 @@
+* GF180 3.3 V qualification input
+.subckt current_mirror vdd vss ref out
+XM1 ref ref vss vss nfet_03v3 L=1u W=2u nf=4
+XM2 out ref vss vss nfet_03v3 L=1u W=2u nf=4
+.ends

@@ -1,0 +1,20 @@
+{
+  "PDK": "sky130A",
+  "TOP_LAYOUT": "strongarm_sky130",
+  "LAYOUT_FILE": "$MG_OUT/wrapper-blocks/sky130A/strongarm_sky130/strongarm_sky130.gds",
+  "PROVENANCE": {
+    "kind": "generated macro (not a preserved layout)",
+    "description": "sky130A strongarm comparator; the sky130 counterpart of the GF180 wrapper block comparator_core",
+    "source_netlist": "tests/netlists/sky130/strongarm.spice",
+    "generator": "scripts/integrate_modules.py --prepare-blocks --pdk sky130A",
+    "entry_point": "mg.pipeline.spice_to_gds_with_checks(netlist, pdk='sky130A', macro_config=...)",
+    "macro_config": {
+      "guardring": "ordinary",
+      "supplies": {
+        "power": "vdd",
+        "ground": "vss"
+      }
+    },
+    "acceptance": "all_pass (Magic DRC clean, KLayout sign-off PASS, LVS match, internal connectivity clean) and macro bundle status PASS; recorded in <MG_OUT>/wrapper-blocks/sky130A/prepare_blocks.json"
+  }
+}

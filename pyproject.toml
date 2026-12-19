@@ -1,0 +1,68 @@
+# Packaging metadata for the Microelectronic Block Generator engine.
+#
+# The layout is src/ style: the importable package is `mg`, living at
+# <repo>/src/mg/. Tests live in the root tests/ directory. Nothing here is required to *run* the code from a clone — every
+# entry point resolves src/ from its own location — but declaring it makes the
+# package installable (`pip install -e .`) and tells editors and linters where
+# the source root is.
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mg"
+version = "0.2.0"
+description = "Microelectronic Block Generator — SPICE to GDSII analog layout engine (gLayout + gdsfactory, GF180MCU)"
+readme = "README.md"
+# Upper bound matches what setup_env.sh will install into and what the
+# dependency pins below can actually satisfy; 3.13 is untested here.
+requires-python = ">=3.10,<3.13"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Microelectronic Block Generator Team" }]
+keywords = ["eda", "analog", "layout", "gdsii", "glayout", "gdsfactory", "gf180mcu"]
+
+# Upper bounds are load-bearing, not caution:
+#   gdsfactory 8 moved to a kfactory backend and drops Component.references,
+#     ref.get_polygons(by_spec=True) and gf.Port(center=...) which this code uses.
+#   numpy 2 removed np.float_, which gdsfactory 7 still expects (mg/__init__
+#     shims it, but the rest of the stack is built against numpy 1).
+dependencies = [
+    "gdsfactory>=7.7,<8",
+    # 1.24 has no cp312 wheel and its source build fails on 3.12
+    # (setuptools uses pkgutil.ImpImporter, removed in 3.12).
+    "numpy>=1.24,<2; python_version < '3.12'",
+    "numpy>=1.26,<2; python_version >= '3.12'",
+    "gdstk>=0.9",
+    "klayout>=0.29",
+    "scipy>=1.9",
+    "glayout>=0.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "ruff==0.14.10"]
+notebooks = ["nbformat>=5.9", "nbclient>=0.9", "ipykernel>=6", "matplotlib>=3.7"]
+all = ["mg[dev,notebooks]"]
+
+[project.scripts]
+mg = "mg.agent.cli:main"
+mg-sync = "mg.cli:sync_entry"
+mg-validate = "mg.cli:validate_entry"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+mg = ["pdks/*.json", "templates/*.tcl"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 110
+include = ["src/mg/**/*.py", "scripts/**/*.py"]
+
+[tool.ruff.format]
+quote-style = "preserve"

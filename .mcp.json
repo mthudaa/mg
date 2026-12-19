@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "mg": {
+      "type": "stdio",
+      "command": "scripts/mg",
+      "args": [
+        "mcp"
+      ],
+      "env": {}
+    }
+  }
+}

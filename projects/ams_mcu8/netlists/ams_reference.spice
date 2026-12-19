@@ -1,0 +1,26 @@
+* GF180MCU D AMS candidate: ams_reference
+.lib "{PDK_LIB}" typical
+.subckt ams_reference vdd vss vref
+XCORE vdd vss raw vb ams_reference_core
+XBUF vdd vss raw vref vb vref ams_reference_buffer
+.ends ams_reference
+* GF180MCU D AMS candidate: ams_reference_core
+.subckt ams_reference_core vdd vss raw vb
+XM0 vb vb vss vss nfet_03v3 L=2u W=4u nf=2
+XM1 pm vb vss vss nfet_03v3 L=2u W=4u nf=2
+XM2 pm pm vdd vdd pfet_03v3 L=4u W=16u nf=4
+XM3 raw pm vdd vdd pfet_03v3 L=4u W=16u nf=4
+XM4 raw raw vss vss nfet_03v3 L=0.4u W=0.5u nf=1
+XM5 rb rb vdd vdd pfet_03v3 L=2u W=4u nf=2
+XM6 vb rb vdd vdd pfet_03v3 L=2u W=4u nf=2
+XRbias rb vss vss ppolyf_u_1k r_width=1u r_length=75u
+.ends ams_reference_core
+* GF180MCU D AMS candidate: ams_reference_buffer
+.subckt ams_reference_buffer vdd vss inp inn vb out
+XM1 n1 inp tail vss nfet_03v3 L=0.28u W=64u nf=16
+XM2 out inn tail vss nfet_03v3 L=0.28u W=64u nf=16
+XM3 n1 n1 vdd vdd pfet_03v3 L=0.5u W=64u nf=16
+XM4 out n1 vdd vdd pfet_03v3 L=0.5u W=64u nf=16
+XM5 tail vb vss vss nfet_03v3 L=1u W=80u nf=16
+XC1 out vss cap_mim_2f0_m4m5_noshield c_width=32u c_length=32u
+.ends ams_reference_buffer

@@ -1,0 +1,25 @@
+{
+  "pins": {
+    "vdd": {
+      "edge": "W"
+    },
+    "vss": {
+      "edge": "E"
+    },
+    "upb": {
+      "direction": "input",
+      "edge": "N",
+      "layer": "met3"
+    },
+    "down": {
+      "direction": "input",
+      "edge": "N",
+      "layer": "met3"
+    },
+    "ctrl": {
+      "direction": "output",
+      "edge": "S",
+      "layer": "met3"
+    }
+  }
+}
