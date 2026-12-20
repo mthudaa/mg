@@ -106,9 +106,9 @@ fi
 if [[ -n $project ]]; then
     readonly_mount "$project"
     # Docker may publish final artifacts, but cannot edit project sources.
-    [[ ! -L "$project/hasil" ]] || { echo 'MG refuses a symlink at hasil' >&2; exit 2; }
-    mkdir -p "$project/hasil"
-    opts+=(--mount "type=bind,src=$project/hasil,dst=$project/hasil")
+    [[ ! -L "$project/result" ]] || { echo 'MG refuses a symlink at result' >&2; exit 2; }
+    mkdir -p "$project/result"
+    opts+=(--mount "type=bind,src=$project/result,dst=$project/result")
 else
     case "$cwd/" in
         "$out/"*|"$root/"|"$root/examples/"*|"$root/tests/netlists/"*|"$root/tests/rtl/"*) ;;

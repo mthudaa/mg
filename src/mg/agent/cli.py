@@ -418,7 +418,7 @@ def _write_result(ctx: Ctx, r: Result) -> None:
             if project:
                 r.artifacts["deliverables"] = runio.rel(publish(project, run_dir, r))
         except (OSError, ValueError, TypeError, KeyError) as exc:
-            r.issue("DELIVERY_FAILED", str(exc), hint="Check the project's hasil directory and rerun.")
+            r.issue("DELIVERY_FAILED", str(exc), hint="Check the project's result directory and rerun.")
             r.set("PARTIAL", f"{r.summary}. Deliverables remain in {run_dir}")
     try:
         (run_dir / runio.RESULT_FILE).write_text(json.dumps(r.to_dict(max_issues=500), indent=2))

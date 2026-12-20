@@ -62,17 +62,17 @@ The project contains a SPICE source you can edit and two JSON files that capture
 On a desktop with a working display, open the first layout in KLayout edit mode.
 
 ```bash
-mg klayout hasil/layout/first_inverter.gds --pdk gf180mcuD
+mg klayout result/layout/first_inverter.gds --pdk gf180mcuD
 ```
 
 | File in the first run | What to look for |
 | --- | --- |
-| `hasil/layout/first_inverter.gds` | Device placement, routing, guard rings, and pins |
-| `hasil/layout/first_inverter.pex.spice` | Extracted netlist for post-layout simulation |
-| `hasil/layout/first_inverter.views.json` | Physical views and their provenance |
-| `hasil/layout/constraint_report.json` | How the layout satisfies its constraints |
+| `result/layout/first_inverter.gds` | Device placement, routing, guard rings, and pins |
+| `result/layout/first_inverter.pex.spice` | Extracted netlist for post-layout simulation |
+| `result/layout/first_inverter.views.json` | Physical views and their provenance |
+| `result/layout/constraint_report.json` | How the layout satisfies its constraints |
 
-MG creates the project in the current directory. Successful stages copy their final files to `hasil/<stage>/` inside the project. A failed rerun leaves the previous delivery intact. Full logs, intermediate files, and earlier runs stay in `~/mg/runs/` or `$MG_OUT/runs/`. Run `mg design status first-inverter` to locate them.
+MG creates the project in the current directory. Successful stages copy their final files to `result/<stage>/` inside the project. A failed rerun leaves the previous delivery intact. Full logs, intermediate files, and earlier runs stay in `~/mg/runs/` or `$MG_OUT/runs/`. Run `mg design status first-inverter` to locate them.
 
 > [!IMPORTANT]
 > A successful extraction gives you a netlist. Simulate it under the intended loads, supply voltages, temperatures, and process corners before judging electrical performance. See [how to verify a design](docs/guides/design-flow.md).

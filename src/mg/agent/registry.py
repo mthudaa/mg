@@ -298,7 +298,7 @@ TOOLS: List[Tool] = [
     ),
     Tool(
         "project.init",
-        "Create a SPICE project under the current directory. Successful runs publish files to hasil/ "
+        "Create a SPICE project under the current directory. Successful runs publish files to result/ "
         "and keep logs in the MG output tree. Existing projects are never replaced.",
         _obj(
             {

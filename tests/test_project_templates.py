@@ -142,6 +142,7 @@ def test_local_source_and_separate_results(tmp_path):
     _, result = invoke(parent, "project", "init", "inverter", out=out)
     src = parent / "inverter"
     assert Path(result["artifacts"]["workspace"]) == src
+    assert "result/layout/inverter.gds" in (src / "README.md").read_text()
     assert not out.exists()
     originals = {p.name: p.read_bytes() for p in src.iterdir()}
     code, check = invoke(src, "netlist", "check", "--design", "inverter", out=out)
@@ -152,13 +153,14 @@ def test_local_source_and_separate_results(tmp_path):
     assert (run.parent / "experiment.json").is_file()
     assert (run.parent / "generated_netlist.spice").read_bytes() == originals["generated_netlist.spice"]
     assert originals == {p.name: p.read_bytes() for p in src.iterdir() if p.is_file()}
-    assert [p.name for p in src.iterdir() if p.is_dir()] == ["hasil"]
-    summary = src / "hasil/netlist_check/summary.json"
+    assert [p.name for p in src.iterdir() if p.is_dir()] == ["result"]
+    summary = src / "result/netlist_check/summary.json"
     assert json.loads(summary.read_text())["status"] == "PASS"
     assert not (summary.parent / "log.txt").exists()
     code, status = invoke(parent, "design", "status", "inverter", out=out)
     assert code == 0 and status["metrics"]["stages"]["netlist_check"]["status"] == "PASS"
     assert Path(status["artifacts"]["runs"]) == run.parent
+    assert Path(status["artifacts"]["deliverables"]) == src / "result"
     _, repeat = invoke(parent, "netlist", "check", "--design", "inverter", out=out)
     assert Path(repeat["run_dir"]).name == "netlist_check-2"
 
@@ -195,7 +197,7 @@ def test_failed_check_keeps_last_successful_delivery(tmp_path):
     source = tmp_path / "inverter"
     code, result = invoke(source, "netlist", "check", "--design", "inverter", out=tmp_path / "output")
     assert code == 0
-    summary = source / "hasil/netlist_check/summary.json"
+    summary = source / "result/netlist_check/summary.json"
     assert summary.parent == Path(result["artifacts"]["deliverables"])
     before = summary.read_bytes()
     netlist = source / "generated_netlist.spice"
@@ -227,7 +229,7 @@ def test_deliver_only_final_views_and_protect_user_files(tmp_path):
         artifacts={"gds": str(gds), "manifest": str(views), "log": str(log)},
     )
     dest = publish(project, run, result)
-    assert dest == project / "hasil/layout"
+    assert dest == project / "result/layout"
     assert sorted(p.name for p in dest.iterdir()) == ["inv.gds", "inv.lef", "inv.views.json", "summary.json"]
     gds.write_bytes(b"next")
     publish(project, run, result)
@@ -243,7 +245,7 @@ def test_linked_delivery_folder_never_receives_files(tmp_path):
     invoke(tmp_path, "project", "init", "inverter")
     other = tmp_path / "other"
     other.mkdir()
-    (tmp_path / "inverter/hasil").symlink_to(other, target_is_directory=True)
+    (tmp_path / "inverter/result").symlink_to(other, target_is_directory=True)
     code, result = invoke(tmp_path, "netlist", "check", "--design", "inverter")
     assert code == 1 and result["status"] == "PARTIAL"
     assert result["issues"][-1]["code"] == "DELIVERY_FAILED"
@@ -268,13 +270,13 @@ def test_view_path_accepts_local_delivery_only(tmp_path, monkeypatch):
     invoke(tmp_path, "project", "init", "inverter")
     src = tmp_path / "inverter"
     monkeypatch.chdir(src)
-    folder = src / "hasil/layout"
+    folder = src / "result/layout"
     folder.mkdir(parents=True)
     view = folder / "inv.views.json"
     view.write_text("{}")
-    assert view_path("hasil/layout/inv.views.json") == view
+    assert view_path("result/layout/inv.views.json") == view
     outside = src / "other.views.json"
     outside.write_text("{}")
     (folder / "linked.views.json").symlink_to(outside)
     with pytest.raises(ValueError):
-        view_path("hasil/layout/linked.views.json")
+        view_path("result/layout/linked.views.json")

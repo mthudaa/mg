@@ -62,10 +62,10 @@ def view_path(value):
     """Accept a delivered macro from this project without trusting the entire cwd."""
     path = Path(value).absolute()
     project = Path.cwd()
-    delivery = project / "hasil"
+    delivery = project / "result"
     if path.name.endswith(".views.json") and path.is_relative_to(delivery):
         if delivery.is_symlink() or runio.local_project(project.name) != project:
-            raise ValueError("Expected the local project's hasil directory")
+            raise ValueError("Expected the local project's result directory")
         return _artifact_path(path, repository=Path(repo_root()), authorized_root=delivery)
     return _artifact_path(value, repository=Path(repo_root()))
 

@@ -119,8 +119,8 @@ def status(args, ctx) -> Result:
         }
     r.metrics = {"stages": stages}
     r.artifacts = {"workspace": runio.rel(ws), "runs": runio.rel(runs)}
-    if runs != ws and (ws / "hasil").is_dir() and not (ws / "hasil").is_symlink():
-        r.artifacts["deliverables"] = runio.rel(ws / "hasil")
+    if runs != ws and (ws / "result").is_dir() and not (ws / "result").is_symlink():
+        r.artifacts["deliverables"] = runio.rel(ws / "result")
     for f in ("generated_netlist.spice", "spec.json", "experiment.json", "prompt.txt", "design.json"):
         path = runs / f if f == "experiment.json" and (runs / f).is_file() else ws / f
         if path.is_file():

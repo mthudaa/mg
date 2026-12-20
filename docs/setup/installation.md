@@ -119,12 +119,14 @@ because each CLI container exits with the command.
 
 The command `mg project init inv` creates `./inv` where you launch it.
 Use `cd inv` before running the commands in the project README. Docker
-mounts the project read-only and allows writes to its `hasil/` directory.
+mounts the project read-only and allows writes to its `result/` directory.
 
-After a successful run, look in `hasil/layout/` for GDS, PEX and macro
-views, and in `hasil/pre_simulation/summary.json` for simulation metrics.
-MG keeps the last successful files for each stage. Save manual edits
-elsewhere before rerunning. Run logs and earlier outputs stay under
+After a successful run, look in `result/layout/` for GDS, PEX and macro
+views, and in `result/pre_simulation/summary.json` for simulation metrics.
+MG keeps the last successful files for each stage. Earlier delivery
+folders stay untouched. Rerun a stage to populate `result/` in an existing
+project. Save manual edits elsewhere before rerunning.
+Run logs and earlier outputs stay under
 `~/mg/runs/<name>-<path-id>/` or `$MG_OUT/runs/<name>-<path-id>/`.
 The path ID separates projects with identical names. Moving a project starts
 a new run history. `mg design status inv` reports both paths. Existing

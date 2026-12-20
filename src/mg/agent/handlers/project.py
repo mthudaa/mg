@@ -65,9 +65,9 @@ Project `{name}` uses `{profile.name}` at {profile.supply_v:g} V nominal.
 - Set placement hints in `layout-args.json` and router options in `design.json`.
 - MG stores logs and stage results separately under `~/mg/runs` or `$MG_OUT/runs`.
   Use `mg design status {name}` to find the results for this directory.
-- Each successful stage publishes its latest output in `hasil/<stage>/`.
-  Open `hasil/layout/{cell}.gds` after layout. Failed runs leave the previous
-  deliverables in place. Edit the sources above and keep `hasil/` for MG.
+- Each successful stage publishes its latest output in `result/<stage>/`.
+  Open `result/layout/{cell}.gds` after layout. Failed runs leave the previous
+  deliverables in place. Edit the sources above and keep `result/` for MG.
 
 ## Run from this directory
 

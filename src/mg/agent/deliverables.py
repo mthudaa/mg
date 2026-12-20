@@ -105,7 +105,7 @@ def _check_previous(folder: Path) -> None:
 
 def publish(project: Path, run: Path, result: Result) -> Path:
     """Replace a complete stage only after all its files have been copied."""
-    root = project / "hasil"
+    root = project / "result"
     if root.is_symlink():
         raise ValueError(f"Refusing a linked output folder: {root}")
     root.mkdir(exist_ok=True)
