@@ -89,19 +89,61 @@ described above.
 
 ## Complete profiles
 
-**We recommend Docker for stability on Linux x86-64.** The Docker profile
+**We recommend Docker for stability.** The Docker profile
 isolates [gLayout 0.1.2](https://pypi.org/project/glayout/0.1.2/) by the
 OpenFASOC Team and its NumPy 1.24 dependency in Python 3.11. The openEMS
 solver runs under the image's own Python. The IIC-OSIC-TOOLS and LibreLane
 base images are selected by digest. The local MG sources are used on every
 call, so edits to the checkout take effect immediately.
 
-Both full profiles require a local Docker Engine on a Unix socket for
-LibreLane. Both installers use the default Docker context and Docker Buildx to
-build a local LibreLane image with Magic 8.3.709. The stock 3.0.17 image
-carries an older Magic that cannot read all four PDKs. Allow tens of GB for images, build cache and PDKs.
-Internet access is needed for the initial public dependency downloads.
-Run in the cloned repository as your regular user.
+### Docker hosts
+
+Install Git and start a local Docker engine with Buildx before running MG.
+Run the installer as a regular user. The first build needs internet access
+and tens of GB for images, cache and PDKs. MG reuses compatible local PDKs.
+
+| Host | Setup |
+| --- | --- |
+| Fedora and other Linux distributions | Use Docker Engine or [Docker Desktop](https://docs.docker.com/desktop/setup/install/linux/). Install Bash, GNU coreutils, tar and awk. On Fedora, keep SELinux enabled. |
+| macOS on Intel or Apple Silicon | Install [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-permission-requirements/) and Python 3. The installer works with the system Bash. Keep the checkout and projects in folders shared with Docker. |
+| Windows | Use [Docker Desktop with the WSL2 backend](https://docs.docker.com/desktop/features/wsl/) in Linux container mode. In Settings → Resources → WSL Integration, enable a distribution with Bash and the Linux tools above. |
+
+MG uses the `default` or `desktop-linux` context on a local Unix socket and
+the matching Buildx `docker` driver. Check `docker context show` and
+`docker buildx inspect`. The toolchain targets `linux/amd64`. On ARM hosts,
+including Apple Silicon, [emulation](https://docs.docker.com/build/building/multi-platform/)
+must be enabled and can slow down builds and simulations. The installer
+checks the advertised platforms before building. Both full profiles build
+a local LibreLane image with Magic 8.3.709 to support all four PDKs.
+The headless checks do not test KLayout GUI forwarding. Interactive windows
+require a compatible display server and accessible Wayland or X11 socket.
+
+#### Windows PowerShell
+
+Run `wsl.exe --list --verbose` to find your distribution name and confirm
+version 2. From the Windows checkout on a drive accessible to WSL, run
+
+```powershell
+.\install.ps1 docker -Distro Ubuntu
+.\install.ps1 docker -Check
+mg doctor
+mg project init inv --template inverter --pdk gf180mcuD
+Set-Location inv
+mg layout generate --args '@layout-args.json'
+```
+
+Omit `-Distro` to use the default WSL distribution. The script selects
+`mg` in the current session only. Run `.\install.ps1 docker -Distro Ubuntu -Check`
+from the checkout in a new session. Use `-Uninstall` to remove the Linux
+launcher while preserving images, projects and PDKs. The launcher uses the
+WSL user's `~/.mg` and `~/mg/runs`. Use relative project paths or Linux
+paths in arguments. If your policy restricts PowerShell scripts, run the
+shell commands below directly inside WSL2. A checkout inside the Linux
+filesystem is also suitable for projects with heavy file I/O.
+
+#### Fedora, Linux, macOS and WSL2 shells
+
+From the cloned repository, run
 
 ```bash
 ./install.sh docker
@@ -144,6 +186,8 @@ local Docker socket. It can confer root-equivalent host control. Use it
 only with trusted code, images and projects. Regular runs have no Docker
 socket and run with networking disabled. PDKs are copied once per image
 under `$MG_HOME/docker` so sibling containers see the same absolute paths.
+
+### Full native profile on Linux
 
 To install the full native profile, start a new shell with Python 3.11,
 the build prerequisites, ngspice with OSDI support and local Docker.

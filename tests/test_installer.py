@@ -423,13 +423,16 @@ class CompleteProfiles(unittest.TestCase):
             sock.bind(tmp + "/engine.sock")
             fake = Path(tmp) / "bin/docker"
             fake.parent.mkdir()
+            uname = fake.with_name("uname")
+            uname.write_text('#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; esac\n')
+            uname.chmod(0o755)
             fake.write_text("""#!/usr/bin/env bash
 set -eu
 case "$1 $2" in
     'context inspect') echo "unix://$MG_HOME/engine.sock" ;;
     'context show') echo default ;;
-    'info --format') echo 29 ;;
-    'buildx inspect') echo 'Driver: docker' ;;
+    'info --format') echo linux ;;
+    'buildx inspect') echo 'Driver: docker'; echo 'Platforms: linux/amd64' ;;
     'buildx build')
         cat >/dev/null
         while (( $# )); do
@@ -451,7 +454,7 @@ esac
 """)
             fake.chmod(0o755)
             env = dict(os.environ, PATH=str(fake.parent) + os.pathsep + os.environ["PATH"],
-                       MG_HOME=tmp, DOCKER_HOST="", PDK_ROOT=tmp,
+                       MG_HOME=tmp, DOCKER_HOST="", PDK_ROOT=tmp, WSL_DISTRO_NAME="",
                        CONFIG_ID="sha256:" + "a" * 64, LOCAL_ID="sha256:" + "b" * 64,
                        LANE_ID="sha256:" + "c" * 64)
             command = [INSTALLER, "docker"]

@@ -16,7 +16,9 @@ Start with a two-transistor inverter. This example creates a GF180MCU-D project,
 
 ### 1. Install MG
 
-**Docker is recommended on Linux x86-64** to keep the EDA tools and their Python dependencies isolated. Use a local Docker Engine with Buildx. Allow tens of gigabytes for tools, images, and PDKs.
+**Docker is recommended** for Fedora and other Linux distributions, macOS, and Windows with WSL2. The tools run in Linux x86-64 containers. Use a local Docker engine with Buildx and allow tens of gigabytes for images and PDKs.
+
+**Linux, macOS or a WSL2 shell**
 
 ```bash
 git clone https://github.com/mthudaa/mg.git "$HOME/src/mg"
@@ -26,6 +28,18 @@ export PATH="${MG_HOME:-$HOME/.mg}/docker/bin:$PATH"
 ./install.sh docker --check
 mg doctor
 ```
+
+**Windows PowerShell** with [Docker Desktop and WSL2](https://docs.docker.com/desktop/features/wsl/). Enable WSL integration for your Linux distribution. Replace `Ubuntu` with its name.
+
+```powershell
+git clone https://github.com/mthudaa/mg.git "$HOME\src\mg"
+Set-Location "$HOME\src\mg"
+.\install.ps1 docker -Distro Ubuntu
+.\install.ps1 docker -Check
+mg doctor
+```
+
+The installer adds `mg` to the current PowerShell session. In a new session, run `.\install.ps1 docker -Distro Ubuntu -Check` from the checkout. Quote filenames such as `'@layout-args.json'` in PowerShell. See [Docker host setup](docs/setup/installation.md#docker-hosts) for requirements and limitations.
 
 <details>
 <summary>Prefer a native installation?</summary>

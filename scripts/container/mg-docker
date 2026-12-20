@@ -11,9 +11,9 @@ if [[ ${1:-} == update ]]; then
     exec python3 -IB "$root/src/mg/agent/update.py" "$@"
 fi
 source "$root/scripts/container/local-engine.sh"
-check_local_engine
+check_local_engine "${MG_DOCKER_PDK%/*}"
 
-out=$(realpath -m "${MG_OUT:-$HOME/mg}")
+out=$(mg_output_path "${MG_OUT:-$HOME/mg}")
 [[ "$out" != / && "$out" != "$HOME" && "$out" != "$root" ]] || { echo 'Use a dedicated output directory' >&2; exit 2; }
 cwd=$(pwd -P)
 opts=(--rm -i --pull=never --network=none --cap-drop=ALL --security-opt=no-new-privileges
@@ -42,7 +42,7 @@ done
 if [[ ${1:-} == project && ${2:-} == init ]]; then
     stage=$(mktemp -d "$cwd/.mg-init.XXXXXXXX")
     # This directory is private, empty on creation and never holds user files.
-    trap 'find "$stage" -maxdepth 2 -depth -delete' EXIT
+    trap 'find "$stage" -depth -delete' EXIT
     opts+=(--mount "type=bind,src=$stage,dst=/tmp/mg-init")
     for arg in "$@"; do
         if [[ $arg == @*.json && -f ${arg:1} ]]; then
@@ -64,7 +64,7 @@ if [[ ${1:-} == project && ${2:-} == init ]]; then
             echo "The shared runs directory is reserved" >&2
             exit 2
         fi
-        mv -nT -- "$project" "$cwd/$name" || [[ -e "$cwd/$name" ]]
+        mg_publish_directory "$project" "$cwd/$name"
         if [[ -d "$project" ]]; then
             printf '%s\n' '{"schema":"mg.result/1","tool":"project.init","ok":true,"status":"FAIL","summary":"Existing project left unchanged","metrics":{},"artifacts":{},"issues":[{"code":"EXISTS","severity":"error","message":"Project already exists","hint":"Choose another project name"}],"next":[]}'
             exit 1
@@ -114,7 +114,7 @@ else
         "$out/"*|"$root/"|"$root/examples/"*|"$root/tests/netlists/"*|"$root/tests/rtl/"*) ;;
         *)
             if [[ -n ${MG_DOCKER_INPUT:-} ]]; then
-                input=$(realpath -e "$MG_DOCKER_INPUT")
+                input=$(cd -- "$MG_DOCKER_INPUT" && pwd -P)
                 [[ "$input" != / && "$input" != "$HOME" && "$input" != "$root" && "$cwd/" == "$input/"* ]] ||
                     { echo 'Select a dedicated project folder containing the current directory' >&2; exit 2; }
                 readonly_mount "$input"
@@ -126,9 +126,18 @@ fi
 if [[ ${1:-} == --librelane ]]; then
     shift
     # Explicit trust boundary for flows starting sibling containers.
-    readonly_mount "$(command -v docker)" /usr/local/bin/docker
+    [[ -x $docker_client ]] || { echo 'Run ./install.sh docker to install the Linux Docker client.' >&2; exit 2; }
+    # Bind the socket in the daemon's VM, not the client proxy in the
+    # macOS home directory. Its group is also determined inside the VM.
+    if [[ $desktop_engine == 1 ]]; then
+        engine_socket=/var/run/docker.sock
+    fi
+    socket_group=$(docker run --rm --pull=never --network=none --security-opt label=disable \
+        --mount "type=bind,src=$engine_socket,dst=/var/run/docker.sock,readonly" \
+        --entrypoint stat "$MG_DOCKER_ID" -c %g /var/run/docker.sock)
+    readonly_mount "$docker_client" /usr/local/bin/docker
     readonly_mount "$engine_socket" /var/run/docker.sock
-    opts+=(--group-add "$(stat -c %g "$engine_socket")")
+    opts+=(--group-add "$socket_group" -e DOCKER_DEFAULT_PLATFORM=linux/amd64)
 fi
 case "${1:-}" in
     klayout)
@@ -140,7 +149,12 @@ case "${1:-}" in
             opts+=(-e DISPLAY)
         fi ;;
     --check-runtime)
+        if [[ $needs_linux_client == 1 ]]; then
+            [[ -x $docker_client ]] || { echo 'Missing Linux Docker client. Run ./install.sh docker.' >&2; exit 2; }
+            readonly_mount "$docker_client" /usr/local/bin/docker
+        fi
         exec docker run "${opts[@]}" -w /tmp "$MG_DOCKER_ID" -ec '
+            if [[ -x /usr/local/bin/docker ]]; then /usr/local/bin/docker --version; fi
             "$MG_OPENEMS_PYTHON" -c "from openEMS import openEMS; from CSXCAD import ContinuousStructure"
             "$MG_VENV/bin/python" "$MG_ROOT/scripts/check_install.py"' ;;
     python|shell)

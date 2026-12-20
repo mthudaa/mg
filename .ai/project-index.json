@@ -625,6 +625,10 @@
         "path": "tests/test_diff_pair_routing.py"
       },
       {
+        "lines": 125,
+        "path": "tests/test_docker_platforms.py"
+      },
+      {
         "lines": 218,
         "path": "tests/test_drc_deep_flat.py"
       },
@@ -733,7 +737,7 @@
         "path": "tests/test_inductor.py"
       },
       {
-        "lines": 489,
+        "lines": 492,
         "path": "tests/test_installer.py"
       },
       {

@@ -24,7 +24,8 @@ for flag in "$@"; do
             echo 'Usage: ./install.sh docker [--check|--uninstall]   (recommended)'
             echo '       ./install.sh native [--check|--yes]'
             echo 'gLayout by the OpenFASOC Team. Four PDKs, physical tools, EM and LibreLane.'
-            echo 'Both full profiles require a local Docker Engine. --yes allows native OS packages.'
+            echo 'Docker hosts: Linux (including Fedora), macOS and Windows via WSL2.'
+            echo 'Use a local Docker engine with Buildx and Linux containers. --yes allows native OS packages.'
             exit 0 ;;
         *) die "Unknown option $flag" ;;
     esac
@@ -46,24 +47,31 @@ elif [[ $mode == uninstall ]]; then
 fi
 
 source scripts/container/local-engine.sh
-check_local_engine || die 'Start a local Docker Engine before running the full installer'
+check_local_engine "$home/docker" || die 'Start a local Docker Engine before running the full installer'
 osic=$(awk '/^FROM /{print $2;exit}' scripts/container/Dockerfile)
 ensure_image() {
     docker image inspect "$1" >/dev/null 2>&1 && return
     [[ $mode == install ]] || die "Missing image $1"
-    docker pull "$1"
+    docker pull --platform linux/amd64 "$1"
 }
 # Both full profiles use an immutable LibreLane image with a Magic build
 # new enough for all four tech files. The public base alone is too old.
 run=(docker run --rm --network none --pull=never --security-opt=no-new-privileges --entrypoint bash)
 lane_recipe=scripts/container/LibreLane.Dockerfile
-lane_key=$( { printf '%s' "$LIBRELANE_IMAGE"; cat "$lane_recipe"; } | sha256sum)
+lane_key=$( { printf '%s' "$LIBRELANE_IMAGE"; cat "$lane_recipe"; } | mg_sha256)
 lane_tag="mg-local:librelane-${lane_key:0:16}"
 if [[ $mode == install ]]; then
-    [[ $(docker context show) == default ]] || die 'Select the local default Docker context for the build'
-    [[ $(docker buildx inspect default | awk '$1 == "Driver:" {print $2}') == docker ]] || die 'Use the local Docker buildx driver'
+    builder=$(docker buildx inspect "$engine_context") || die 'Install Docker Buildx and start Docker'
+    [[ $(awk '$1 == "Driver:" {print $2}' <<<"$builder") == docker ]] || die 'Use the local Docker buildx driver'
+    grep -Eq 'Platforms:.*linux/amd64([,* /]|$)' <<<"$builder" ||
+        die 'The builder needs linux/amd64 support. On Apple Silicon enable x86-64 emulation in Docker Desktop.'
+    if [[ $host_os == Darwin ]]; then
+        command -v python3 >/dev/null || die 'Install Python 3 on the Mac for host path handling'
+        export COPYFILE_DISABLE=1
+    fi
+    echo "MG: $host_os, Docker context $engine_context, target linux/amd64"
     ensure_image "$LIBRELANE_IMAGE"
-    docker buildx build --builder default --load --provenance=false --tag "$lane_tag" \
+    docker buildx build --builder "$engine_context" --platform linux/amd64 --load --provenance=false --tag "$lane_tag" \
         --build-arg "LANE=$LIBRELANE_IMAGE" - < "$lane_recipe"
 fi
 digital=$(docker image inspect --format '{{.Id}}' "$lane_tag") || die "Run ./install.sh $profile first"
@@ -83,6 +91,7 @@ install_open_pdks() {
         cached="${PDK_ROOT:-$HOME/.volare}/ciel/$family/versions/$open_pdks/$variant"
         if [[ -f "$cached/SOURCES" ]] && grep -Fxq "open_pdks $open_pdks" "$cached/SOURCES" &&
             [[ -s "$cached/libs.tech/magic/$variant-extract.tech" ]]; then
+            echo "MG: copying cached $variant"
             cp -a "$cached" "$dest/$variant"
         else
             missing+=("$family")
@@ -96,8 +105,23 @@ install_open_pdks() {
             pin=$1
             shift
             for family in "$@"; do
-                /tmp/ciel/bin/python -m ciel enable --pdk-family "$family" --pdk-root /output "$pin"
+                echo "MG: downloading and extracting $family (Ciel $pin)"
+                /tmp/ciel/bin/python -u -m ciel enable --pdk-family "$family" --pdk-root /output "$pin"
             done' mg "$open_pdks" "${missing[@]}"
+    fi
+}
+
+# Docker Desktop's host executable can be a macOS binary or a WSL shim.
+# Extract only the client from the official docker:28.5.2-cli amd64 image.
+install_linux_client() {
+    local image=docker.io/library/docker@sha256:cd58b396e427d1ee8cddcc3f3b7e8d8c2ba45755c5dd5b821b6e615e1ccf4586
+    local target="$docker_client" pending
+    if [[ ! -x "$target" ]]; then
+        ensure_image "$image"
+        pending=$(mktemp "$home/docker/cli.XXXXXXXX")
+        docker run --rm --pull=never --network=none --entrypoint cat "$image" /usr/local/bin/docker >"$pending"
+        chmod 755 "$pending"
+        mv -f "$pending" "$target"
     fi
 }
 
@@ -110,14 +134,17 @@ install_docker() {
     local inputs=(scripts/container/{Dockerfile,requirements-pcells.txt} requirements-lock.txt
                   scripts/{install_ihp,build_ihp_magic}.py)
     local runtime_key runtime_tag
-    runtime_key=$(sha256sum "${inputs[@]}" | sha256sum)
+    runtime_key=$(mg_sha256 "${inputs[@]}" | mg_sha256)
     runtime_tag="mg-local:runtime-${runtime_key:0:16}"
     tar -cf - "${inputs[@]}" |
-        docker buildx build --builder default --load --provenance=false --tag "$runtime_tag" \
+        docker buildx build --builder "$engine_context" --platform linux/amd64 --load --provenance=false --tag "$runtime_tag" \
             -f scripts/container/Dockerfile -
     id=$(docker image inspect --format '{{.Id}}' "$runtime_tag") ||
         die "Docker could not resolve the local image ID for $runtime_tag"
     [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] || die "Invalid Docker image ID for $runtime_tag"
+    if [[ $needs_linux_client == 1 ]]; then
+        install_linux_client
+    fi
     pdks="$home/docker/pdks-$open_pdks-${id:7:16}"
     # Sibling LibreLane containers need paths visible to the host daemon.
     if [[ ! -d $pdks ]]; then
@@ -126,18 +153,19 @@ install_docker() {
         "${run[@]}" --user "$(id -u):$(id -g)" --security-opt label=disable \
             --mount "type=bind,src=$pending,dst=/output" "$id" -ec \
             'cp -a "$MG_VENV/share/mg/ihp/." /output/'
-        mv -T "$pending" "$pdks"
+        mg_publish_directory "$pending" "$pdks"
+        [[ ! -d $pending ]] || die 'PDK destination already exists. Check for another running installation.'
     fi
     wrapper=$(mktemp "$home/docker/bin/mg.XXXXXXXX")
     {
         echo '#!/usr/bin/env bash'
         echo "$marker"
         printf 'export MG_DOCKER_ID=%q MG_DOCKER_PDK=%q MG_DIGITAL_ID=%q\n' "$id" "$pdks" "$digital"
-        printf 'exec %q "$@"\n' "$root/scripts/container/mg-docker"
+        printf 'exec bash %q "$@"\n' "$root/scripts/container/mg-docker"
     } >"$wrapper"
     chmod 755 "$wrapper"
     "$wrapper" --check-runtime
-    mv -T "$wrapper" "$launcher"
+    mv -f "$wrapper" "$launcher"
 }
 
 install_native() {
