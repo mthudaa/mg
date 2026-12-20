@@ -1285,6 +1285,10 @@
         "path": "tests/test_unified_layout.py"
       },
       {
+        "lines": 183,
+        "path": "tests/test_update.py"
+      },
+      {
         "lines": 290,
         "path": "tests/test_verify_provenance.py"
       },

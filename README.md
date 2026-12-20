@@ -77,6 +77,20 @@ MG creates the project in the current directory. Successful stages copy their fi
 > [!IMPORTANT]
 > A successful extraction gives you a netlist. Simulate it under the intended loads, supply voltages, temperatures, and process corners before judging electrical performance. See [how to verify a design](docs/guides/design-flow.md).
 
+## Update MG
+
+From any directory, check the official `main` branch and apply a fast-forward update.
+
+```bash
+mg update --check
+mg update
+mg doctor
+```
+
+Finish running jobs first. MG preserves local edits and refuses to merge diverged
+histories. Source-only updates reuse your installed tools. See the
+[update guide](docs/setup/installation.md#updating-mg) for older installs and runtime refreshes.
+
 ## What you can build
 
 | Task | Start here |

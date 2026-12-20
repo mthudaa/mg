@@ -527,6 +527,7 @@ def top_help() -> str:
         "  tools [<id>] [--format json|md]   list tools / one tool's schema",
         "  mcp                              serve the same tools over MCP (stdio)",
         "  klayout <file.gds> [--pdk NAME]   edit in KLayout with PDK technology and layer colors",
+        "  update [--check | --refresh]      update MG from the official main branch",
         "  version",
         "",
     ]
@@ -581,6 +582,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         sys.stdout.write(top_help())
         return 0
     head = argv[0]
+    if head == "update":
+        from mg.agent.update import main as update
+
+        return update(argv[1:])
     if head == "klayout":
         from mg.agent.klayout import launch
 

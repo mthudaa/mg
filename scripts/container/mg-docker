@@ -4,6 +4,12 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 : "${MG_DOCKER_ID:?Run ./install.sh docker first}" "${MG_DOCKER_PDK:?missing PDK root}"
+# Updates need host Git and the writable checkout. No daemon or container is involved.
+if [[ ${1:-} == update ]]; then
+    shift
+    export MG_HOME="${MG_DOCKER_PDK%/docker/*}"
+    exec python3 -IB "$root/src/mg/agent/update.py" "$@"
+fi
 source "$root/scripts/container/local-engine.sh"
 check_local_engine
 

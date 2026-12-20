@@ -41,6 +41,52 @@ Keep the original manifests and checksums together.
 Restart MCP clients to pick up the generated project configurations. Update
 any separate user-level server entries to use the new name and executable.
 
+## Updating MG
+
+Run these commands from any directory after finishing active jobs.
+
+```bash
+mg update --check
+mg update
+mg doctor
+```
+
+- `--check` reads the remote commit without fetching objects or changing the checkout.
+  Check `metrics.current`, `metrics.latest` and `metrics.update_available`.
+- `mg update` updates the checkout that supplied your launcher. It requires
+  `main` with an official `mthudaa/mg` origin and no changes to tracked files.
+  It refuses divergent history and file collisions. It never resets or stashes.
+- Changes to installation inputs trigger the matching runtime setup. Use
+  `mg update --refresh` to rerun it even when the source is current. Docker
+  reuses its build cache. Full native installs rerun the native profile.
+  A basic native install refreshes its Python environment.
+- A failed runtime refresh reports `PARTIAL`. The source stays updated.
+  Retry with `mg update --refresh` after resolving the installer error.
+  Restart any running MCP clients after a successful update.
+
+The command uses Git on the host. The Docker launcher also needs host
+`python3` (standard library only). It uses no container socket for version
+checks. The updater follows commits on `main`, so a change may keep the
+same version number. It does not select new PDK versions independently.
+
+### First update from MG 0.2.0
+
+Earlier checkouts do not have the update command. In a clean official
+clone on `main`, run the following once, adjusting the path as needed.
+
+```bash
+cd "$HOME/src/mg"
+git fetch --no-tags origin main &&
+git merge --ff-only --no-autostash --no-overwrite-ignore FETCH_HEAD
+mg update --check
+mg doctor
+```
+
+Existing Docker launchers load the updated code at the next invocation.
+For a native installation, also run `mg update --refresh` to refresh installed
+Python package metadata. A legacy MBG clone has a separate migration path
+described above.
+
 ## Complete profiles
 
 **We recommend Docker for stability on Linux x86-64.** The Docker profile
