@@ -256,6 +256,16 @@ def verify_routes(
         active = db.Region(cell.shapes(layout.layer(*(tech.active if tech else (1, 0))))).merged()
         poly = db.Region(cell.shapes(layout.layer(*(tech.poly if tech else (5, 0)))))
         gates = [p.bbox().center() for p in (active & poly).merged().each()]
+        if tech and any(d.get("dual_gate") for d in devices.values()):
+            expected_contacts = db.Region()
+            for uid, _, _, x, y in terminals:
+                name, _, role = uid.rpartition(".")
+                if role in ("G", "G2") and devices.get(name, {}).get("dual_gate"):
+                    expected_contacts.insert(db.Box(x - 1, y - 1, x + 1, y + 1))
+            for mask in (tech.poly, tech.contact, *tech.local[:2]):
+                actual = db.Region(cell.begin_shapes_rec(layout.layer(*mask)))
+                if not (expected_contacts - actual).is_empty():
+                    errors.append(f"Missing dual gate connection on {mask}")
         expected = [d["center_nm"] for d in devices.values() if d["kind"] in MOS]
         if sorted(expected) != sorted([pt.x, pt.y] for pt in gates):
             errors.append("GDS channel count or position differs from placement")
@@ -287,7 +297,10 @@ def verify_routes(
         errors.append(f"{len(floating)} metal islands without a terminal")
     if guards is not None:
         _check_guard_gaps(power, guards, islands, errors)
-    if isolation and isolation.get("contains_dnwell"):
+    if isolation and isolation.get("effective") == "body_domains":
+        from mg.body_domains import verify
+        errors.extend(verify(layout, cell, tech, isolation, guards or (), devices))
+    elif isolation and isolation.get("contains_dnwell"):
         from mg.hybrid_isolation import verify_masks
 
         errors.extend(

@@ -225,7 +225,7 @@ def transistor_sizes(checked, tech):
         count = int(p.get(fingers, "1"))
         mult = int(p.get("m", "1"))
         w, length = (_length_um(p[key], bool(tech.local))[0] for key in ("w", "l"))
-        if count * mult not in range(1, 65) or not w or not length:
+        if count < 1 or mult < 1 or not w or not length:
             raise ValueError("Invalid MOS dimensions")
         device = Device(
             d["name"],
@@ -238,13 +238,8 @@ def transistor_sizes(checked, tech):
         )
         per_finger, fingers_per_row, rows = drawn_geometry(device)
         w, length = nm(per_finger), nm(length)
-        # SKY130 1.8 V pass devices use the native 150 nm channel.
-        # mos_channel validates the exact W and L against the installed PCell.
-        max_w, min_l = (10000, 150) if tech is SKY else (9800, 280)
-        if w % 10 or length % 10 or not (500 <= w <= max_w and min_l <= length <= 9800):
-            raise ValueError(
-                f"{d['name']} needs W/finger 0.5..{max_w / 1000:g}, L {min_l / 1000:g}..9.8 um on a 10 nm grid"
-            )
+        if fingers_per_row * rows != count * mult or abs(w / 1000 * count - device.width) > 1e-8:
+            raise ValueError(f"{d['name']}: folding changed the requested channel population or width")
         sizes[d["name"]] = (w / 1000, length / 1000, fingers_per_row * rows)
     return sizes
 
@@ -252,7 +247,9 @@ def transistor_sizes(checked, tech):
 class Array:
     def __init__(self, tech, name):
         self.t = tech
-        self.deep = False
+        self.deep = self.domains = False
+        self.hybrid = None
+        self.islands = []
         self.layout = db.Layout()
         self.layout.dbu = 0.001
         self.cell = self.layout.create_cell(name)
@@ -321,7 +318,7 @@ class Array:
             return body_y
         return body_y + (1 if top else -1) * (270 + 600 + half)
 
-    def ring(self, net, box, nwell=False, perimeter=False):
+    def ring(self, net, box, nwell=False, perimeter=False, *, collar=False):
         """One contacted body loop per functional group."""
         for layer, half in (
             (self.t.tap, 260),
@@ -339,7 +336,7 @@ class Array:
                 self.t.local[0],
                 db.Region(box.enlarged(210)) - db.Region(box.enlarged(-210)),
             )
-        if nwell:
+        if nwell and not collar:
             self.put(self.t.nwell, box.enlarged(850))
         spacing = 520
         for x in (box.left, box.right):
@@ -373,6 +370,9 @@ class Array:
         w, length, _ = inst["size"]
         channel = getattr(self, "channels", {}).get((inst["kind"], nm(w), nm(length)))
         h, r = nm(w) // 2, nm(length) // 2
+        # Include the contacted diffusion in the physical device bounds,
+        # while keeping the exact channel dimensions for the gate.
+        active_half = max(h, 250) if not self.t.local else h
         extent = pitch // 2 if pair else 0
         drain = extent + max(clearance, r + self.t.gap - 250)
         active = db.Box(x - drain - 250, y - h, x + drain + 250, y + h)
@@ -393,7 +393,7 @@ class Array:
             if getattr(self, "hybrid", None) and channel is None:
                 raise ValueError("Missing reference MOS PCell for " + uid)
             if channel is None:
-                self.pad(self.t.poly, g, y, r, h + 350)
+                self.put(self.t.poly, db.Box(g - r, y - h - 350, g - r + nm(length), y + h + 350))
             else:
                 self.put(self.t.poly, channel.enlarged(0, 350).transformed(db.Trans(g, y)))
             sign = -1 if d["nodes"][1] in lower else 1
@@ -401,6 +401,22 @@ class Array:
             self.pad(self.t.poly, g, y + sign * (h + 470), r, 300)
             self.pad(self.t.poly, g, gate_y, max(240, r), 230)
             self.contact(g, gate_y, True)
+            if self.hybrid and not dummy and r >= 5000:
+                # Spread contacts over long poly landings without changing
+                # the PCell channel. Stay inside the existing gate pad.
+                pitch = 1000
+                extent = (r - 300) // pitch * pitch
+                self.pad(self.t.metals[1], g, gate_y, extent + 200, 200)
+                for dx in range(pitch, extent + 1, pitch):
+                    for offset in (-dx, dx):
+                        self.contact(g + offset, gate_y, True)
+            if d.get("dual_gate"):
+                opposite = y - sign * gy
+                self.pad(self.t.poly, g, y - sign * (h + 470), r, 300)
+                self.pad(self.t.poly, g, opposite, max(240, r), 230)
+                self.contact(g, opposite, True)
+                self.terminals.append((uid + ".G2", d["nodes"][1], 1, g, opposite))
+                self.wire(d["nodes"][1], 1, g, gate_y, opposite, 200)
             sx = x if pair else x + drain
             coords = [(x + side * drain, y), (g, gate_y), (sx, y), (x, body_y)]
             # Preserve schematic terminal names when a shared stripe uses
@@ -418,13 +434,15 @@ class Array:
                 row=row,
                 center_nm=[g, y],
                 x=left / 1000,
-                y=(y - h) / 1000,
+                y=(y - active_half) / 1000,
                 w=(right - left) / 1000,
-                h=2 * h / 1000,
+                h=2 * active_half / 1000,
                 orientation="MY" if bool(i) != bool(d.get("swapped")) else "R0",
                 terminals=dict(zip(labels, d["nodes"])),
                 dummy=dummy,
             )
+            if d.get("dual_gate"):
+                self.devices[uid]["dual_gate"] = True
             if channel is not None:
                 self.devices[uid]["channel_nm"] = [channel.width(), channel.height()]
         if pair:
@@ -432,8 +450,15 @@ class Array:
         contacts = [x - drain, x, x + drain] if pair else [x - drain, x + drain]
         # A stitched drain has exactly one stack, emitted by the left group.
         for px in contacts[int(join_left) :]:
-            m = (h - 240) // 500
-            self.pad(self.t.metals[1], px, y, 220, m * 500 + 220)
+            # Even a minimum-width channel needs the central S/D contact.
+            m = max(0, (h - 240) // 500)
+            if active_half > h:
+                # GF180 CO.4 and IHP Cnt.a: flare only at the contact. Keep the
+                # channel under poly at the requested W for extraction.
+                self.pad(self.t.active, px, y, 200, active_half)
+                self.pad(self.t.implants[int(inst["kind"] == "pmos")], px, y,
+                         200 + self.t.enclosure, active_half + self.t.enclosure)
+            self.pad(self.t.metals[1], px, y, 220, m * 500 + min(220, active_half))
             if self.t.local:
                 self.pad(self.t.local[0], px, y, 190, m * 500 + 190)
             for dy in range(-m * 500, m * 500 + 1, 500):
@@ -470,6 +495,10 @@ class Array:
             self.pad(self.t.metals[1], x, middle, 200, gy // 2 + 170)
             return
         end = 170 if edge is None or self.deep else 200
+        if edge is None and self.t.local:
+            # Flush the SKY130 dummy strap with both 440 nm M1 contacts.
+            # A recessed edge leaves a met1.2 notch at the body-ring feed.
+            end = 220
         self.pad(self.t.metals[1], x, middle, dx + 220, gy // 2 + end)
 
 
@@ -513,9 +542,21 @@ def compile_layout(
         from mg.centroid import plan as plan_centroids
 
         hybrid["plans"] = plan_centroids(spec, sizes, profile, hybrid)
+        reserved = {name for names, _, _ in hybrid["groups"] for name in names}
+        hybrid["capacitor_banks"] = [
+            dict(item) for item in spec["metrics"].get("centroid_candidates", [])
+            if item["kind"] == "cap" and not reserved.intersection(item["members"] + item["termination"])
+        ]
     ota = recognize(spec, sizes=sizes) if len(sizes) == len(spec["devices"]) else None
     a = Array(tech, cell_name)
     a.hybrid = hybrid
+    from mg.body_domains import required
+
+    a.domains = required(spec, profile)
+    if a.domains and deep:
+        raise ValueError("Independent body nets conflict with shared DNW. Select auto isolation.")
+    if a.domains and not hybrid:
+        raise ValueError("Independent body nets require Hybrid placement with auto isolation")
     a.deep = deep
     primitives = []
     if hybrid:
@@ -533,6 +574,7 @@ def compile_layout(
                 primitives.append(dict(evidence, source=str(loc.relative_to(outdir) / "primitive.gds")))
     if (
         ota
+        and not a.domains
         and not isinstance(order, list)
         and not (hybrid and hybrid["mos_groups"])
         and not ota.cascodes
@@ -608,7 +650,11 @@ def compile_layout(
     }
     if tied:
         metrics["source_dummy_mos"] = sorted(tied)
-    if isolation:
+    if a.domains:
+        metrics["isolation"] = dict(requested=isolation or "auto", effective="body_domains",
+                                    contains_dnwell=bool(a.islands), islands=a.islands,
+                                    substrate=next(n for n, (_, use, _) in a.pins.items() if use == "GROUND"))
+    elif isolation:
         metrics["isolation"] = dict(
             requested=isolation,
             **(isolation_metrics if a.deep else dict(effective="auto", contains_dnwell=False)),
@@ -619,7 +665,23 @@ def compile_layout(
         from mg.centroid import annotate
 
         annotate(hybrid["plans"], matching)
-        metrics["centroid_groups"] = hybrid["plans"]
+        for bank in hybrid["capacitor_banks"]:
+            if bank["status"] == "NOT AVAILABLE":
+                continue
+            group = next((g for g in matching if set(g["devices"]) == set(bank["members"])), None)
+            if not group or not group["common_centroid"]:
+                raise ValueError("Missing placement for inferred capacitor bank " + bank["common_plate"])
+            group.update(role=bank["role"], common_plate=bank["common_plate"])
+            bank.update(
+                status="PASS",
+                placed_grid=group["grid"],
+                centroids_nm=group["centroids_nm"],
+                rows=group["rows"],
+                cols=group["cols"],
+                filler_units=group["filler_units"],
+                edge_dummies=group["edge_dummies"],
+            )
+        metrics["centroid_groups"] = hybrid["plans"] + hybrid["capacitor_banks"]
         metrics["placement_style"] = "hybrid"
         metrics["device_generator"] = dict(
             mos="mg.device_generator.pcell",
@@ -1062,8 +1124,6 @@ def route_rows(a, spec, sizes, profile, folder, delta, order="source"):
             extras.append(d)
             continue
         kind = d["kind"]
-        if d["nodes"][3] != (vdd if kind == "pmos" else vss):
-            raise ValueError("Separate body rails need an explicit isolation plan")
         d["size"] = sizes[name]
         groups[kind].append(d)
         for t, n in zip("DGSB", d["nodes"]):
@@ -1071,6 +1131,11 @@ def route_rows(a, spec, sizes, profile, folder, delta, order="source"):
     nets = list(dict.fromkeys(n for d in devices for n in d["nodes"]))
     if set(ports.values()) - set(nets) - {vdd, vss}:
         raise ValueError("Unconnected signal pin")
+    if a.domains:
+        if extras:
+            raise ValueError("Separate body domains currently require a MOS-only core")
+        from mg.hybrid import draw
+        return draw(a, groups, extras, profile, folder, ports, pins, vdd, vss, delta)
     if order == "connectivity" and not extras and vdd and not (a.hybrid and a.hybrid["mos_groups"]):
         from mg.unified_groups import (
             complementary_columns,

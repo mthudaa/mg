@@ -63,6 +63,8 @@
       "layout": true,
       "sim": "mos",
       "w_min_um": 0.15,
+      "w_max_um": 10.0,
+      "l_max_um": 10.0,
       "l_min_um": 0.13,
       "body_net": "ground",
       "params": [
@@ -83,6 +85,8 @@
       "layout": true,
       "sim": "mos",
       "w_min_um": 0.15,
+      "w_max_um": 10.0,
+      "l_max_um": 10.0,
       "l_min_um": 0.13,
       "body_net": "supply",
       "params": [
@@ -102,7 +106,9 @@
       ],
       "layout": true,
       "sim": "hv",
-      "w_min_um": 0.15,
+      "w_min_um": 0.3,
+      "w_max_um": 10.0,
+      "l_max_um": 10.0,
       "l_min_um": 0.45,
       "body_net": "ground",
       "params": [
@@ -122,7 +128,9 @@
       ],
       "layout": true,
       "sim": "hv",
-      "w_min_um": 0.15,
+      "w_min_um": 0.3,
+      "w_max_um": 10.0,
+      "l_max_um": 10.0,
       "l_min_um": 0.4,
       "body_net": "supply",
       "params": [

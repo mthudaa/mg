@@ -2204,6 +2204,24 @@ def _pex_provenance(env, pex_compat, resdir, cell, mode, mode_labels, gds=None):
     return prov
 
 
+def _align_pex_ports(path, schematic, cell, extracted_cell):
+    """Match a flat top-level PEX interface to its source without renaming any net."""
+    with open(schematic) as f:
+        source = [h for h in parse_subckt_headers(f.read()) if h["name"].lower() == cell.lower()]
+    with open(path) as f:
+        text = f.read()
+    heads = parse_subckt_headers(text)
+    if len(source) != 1 or len(heads) != 1 or heads[0]["name"].lower() != extracted_cell.lower():
+        return
+    head = heads[0]
+    # fix_port_order rewrites the declaration. Leave parameterized headers intact.
+    header = " ".join(text.split("\n", head["end"])[head["start"] : head["end"]])
+    if "=" in header or "params:" in header.lower():
+        return
+    if head["ports"] != source[0]["ports"]:
+        fix_port_order(path, source[0]["ports"], cell=extracted_cell)
+
+
 def run_pex(
     gds_path,
     cell_name=None,
@@ -2348,6 +2366,11 @@ def run_pex(
                 )
         except Exception as e:  # noqa: BLE001
             log += f"\n[PEX] passive rescaling skipped: {e}"
+
+    # Magic may put the substrate first, even when the schematic lists it last.
+    # Do this before recording the delivered netlist hash.
+    if pex_path and subcircuit and os.path.isfile(sch_file):
+        _align_pex_ports(pex_path, sch_file, cell, base)
 
     # ── Post-process: permute D/S if requested ──
     if pex_path and permute_sd:

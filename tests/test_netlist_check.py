@@ -85,6 +85,23 @@ XR1 VDD VSS VSS sky130_fd_pr__res_xhigh_po_0p35 L=10 W=0.35
         self.assertIn("LAYOUT_UNSUPPORTED", codes(out))
         self.assertFalse(out["metrics"]["layout_supported"])
 
+    def test_mos_count_is_unbounded_in_layout_preflight(self):
+        from mg.netlist_check import validate_layout_netlist
+
+        for profile, model in (
+            (self.sky, "sky130_fd_pr__nfet_01v8 W=0.42 L=0.15"),
+            (self.gf, "nfet_03v3 W=1u L=0.5u"),
+        ):
+            for count in (19, 512, 1024):
+                with self.subTest(pdk=profile.name, count=count):
+                    cards = [f"XM{i} D G VSS VSS {model}" for i in range(count)]
+                    text = "\n".join([".subckt bank D G VSS", *cards, ".ends bank"])
+                    out = validate_layout_netlist(text, profile)
+                    self.assertEqual(out["metrics"]["mos"], count)
+                    self.assertNotIn("mos", profile.tested_ceiling)
+                    for issue in out["issues"]:
+                        self.assertNotIn("MOS >", issue["message"])
+
     def test_complexity_ceiling_is_reported(self):
         lines = [".subckt big VDD VSS " + " ".join(f"n{i}" for i in range(14))]
         for i in range(13):

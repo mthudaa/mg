@@ -43,9 +43,9 @@ scripts/mg device centroid --kind cap --counts 4 4 --pdk gf180mcuD \
 
 Two classes with four units each use ABBA / BAAB. Three use ABCCBA /
 CBAABC. Unequal counts use reflected sequences. At most one class may
-require an unpaired center. The generator accepts 2 to 8 classes,
-1 to 64 units per class and at most 128 units in total. These input
-bounds do not certify routability. The physical verdict requires the
+require an unpaired center. Specify two or more classes with positive
+integer counts. There is no fixed class count or unit count limit. Large
+arrays require more memory, routing tracks and time. The physical verdict requires the
 actual readback, DRC, LVS and full RC evidence. The `centroid` metric
 records the grid and centers in nm. Inspect the SPICE source for pin order.
 For two-row bundles the lower row escapes downward and the upper row
@@ -53,10 +53,42 @@ escapes upward. Side spines connect the exterior buses. Adjacent MOS pairs
 can share an additional drain contact when the drain net agrees. R and C
 units retain native PCell terminal fanout. A one-row bundle partitions its
 nets between the two sides. Check `metrics.centroid.readback.edges` and
-`row_gap_nm` (two rows only). Readback checks M2 and M4 in the physical
-gap as well as unit markers. The reported gap is between reserved unit
+`row_gap_nm` for multi-row bundles. Readback checks M2 and M4 in the physical
+gaps as well as unit markers. The reported gap is between reserved unit
 envelopes, which include terminal clearance for passives. Larger parallel
 passive banks can reuse vertical risers through identical columns.
+
+### Capacitor matrices
+
+The capacitor generator chooses a compact grid automatically. Counts specify
+the active copies per class. For example, the following commands build a
+five-bit array and a square array of two equal classes.
+
+```bash
+mg device centroid --kind cap --pdk gf180mcuD --model cap_mim_2f0_m2m3_noshield --counts 1 2 4 8 16
+mg device centroid --kind cap --pdk gf180mcuD --model cap_mim_2f0_m4m5_noshield --counts 8 8 --rows 4 --cols 4
+```
+
+The first command places 31 active copies in 5 rows and 7 columns.
+One LSB sits at the center. The other groups occupy opposite pairs.
+Four grounded fillers occupy the corners. Two additional grounded units
+per row protect the edges. This gives 45 physical capacitors. Vertical
+tracks take the interior pins to horizontal buses outside the array.
+Inspect `metrics.centroid.grid` for the plan (`null` marks a filler) and
+`metrics.centroid.readback.centroids_nm` for measured centers in the GDS.
+The M2–M3 example uses the variant F sign-off deck. Use the M4–M5 model
+for the standard GF180MCU-D stack.
+
+To override the grid, specify both `--rows` and `--cols`. They count
+sites including fillers and exclude the two extra edge units per row.
+The grid must hold all active copies. An
+odd total needs an odd number of rows and columns. Use `--rows 1 --cols 31`
+for the single-row reference. For explicit Hybrid placement, set `rows`
+and `cols` on a capacitor group with `"matching":"common_centroid"`.
+
+For eight binary groups, `--counts 1 2 4 8 16 32 64 128` selects 15 × 17
+sites. The 255 active units occupy the entire grid. The 30 edge dummies
+remain outside it.
 
 Each standalone centroid row has one extra native unit at each end.
 For example, `--counts 4 4` places `D ABBA D` over `D BAAB D`. The eight
@@ -77,7 +109,36 @@ to refine a bracketed mismatch or back off after a spacing violation.
 
 This is a matched layout primitive. Simulate it in its intended circuit.
 
-For existing SPICE, pass `--hints '{"routing_style":"hybrid"}'` to
+### Automatic recognition in SPICE
+
+Use ordinary SPICE instances in a flat subcircuit. The
+[five-bit CDAC](../../examples/spice/cdac5.spice) uses the M4–M5 MIM option
+for GF180MCU-D. A capacitor with `m=4` expands to four parallel units.
+The same four units can be written individually.
+
+```bash
+mg netlist check examples/spice/cdac5.spice --pdk gf180mcuD
+mg layout plan examples/spice/cdac5.spice --pdk gf180mcuD
+mg layout generate examples/spice/cdac5.spice --pdk gf180mcuD --layout-profile professional
+```
+
+In `metrics.centroid_candidates`, look for `binary_capacitor_bank` with
+`branch_nets` B0 through B4 and `counts` [1, 2, 4, 8, 16]. Recognition
+uses a common plate in the same terminal position, identical unit models
+and dimensions, and the number of parallel units on each branch. For a
+binary bank with one grounded termination, XCref remains in the circuit
+outside the 31 switched units. The automatic 5 × 7 array adds four
+grounded fillers and ten edge dummies separately from XCref.
+
+The CLI selects Hybrid for eligible capacitor banks when no explicit
+layout or router policy applies. Explicit groups take precedence.
+Candidates are marked `NOT RUN` until placement. A `NOT AVAILABLE` entry
+explains a constraint such as two branches needing the same center site.
+Inspect `metrics.centroid_groups` for the actual placement grid and centers.
+Only generation runs routing and physical verification. M2–M3 MIM on
+GF180 uses the variant F sign-off deck, even with a D profile.
+
+For existing MOS circuits, pass `--hints '{"routing_style":"hybrid"}'` to
 `layout generate`. Hybrid recognizes common-source differential inputs,
 diode-referenced mirrors and common-bias current-source banks. Inferred
 intent is heuristic. Inspect `metrics.centroid_groups` for assigned roles,

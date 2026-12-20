@@ -2,21 +2,27 @@
 
 from collections import defaultdict
 from functools import reduce
-from math import gcd
+from math import gcd, isqrt
 
 
 def grid(counts):
     """Return class indices, with equal first moments about both axes."""
     if len(counts) < 2 or any(type(x) is not int or x <= 0 for x in counts):
         raise ValueError("At least two positive integer unit counts are required")
-    if sum(counts) > 128:
-        raise ValueError("Centroid group exceeds 128 units")
     odd = [i for i, x in enumerate(counts) if x % 2]
     if len(odd) > 1:
         raise ValueError("Common centroid requires at most one odd unit count")
 
     def interleave(divisor):
-        return [i for j in range(max(counts) // divisor) for i, n in enumerate(counts) if j < n // divisor]
+        remaining = [n // divisor for n in counts]
+        active = [i for i, n in enumerate(remaining) if n]
+        labels = []
+        while active:
+            labels.extend(active)
+            for i in active:
+                remaining[i] -= 1
+            active = [i for i in active if remaining[i]]
+        return labels
 
     if odd:
         half = interleave(2)
@@ -29,6 +35,81 @@ def grid(counts):
     if len(half) == 2:
         return [half + half[::-1]]
     return [half, half[::-1]]
+
+
+def capacitor_grid(counts, rows=None, cols=None):
+    """Plan reflected pairs in a compact matrix. None is a grounded filler."""
+    from mg.matching.patterns import _dispersed
+
+    original = grid(counts)
+    n = sum(counts)
+    if rows is None and cols is None:
+        if n <= 6 or (n <= 12 and n % 2 == 0):
+            return original
+        # Prefer exact factorizations unless they make a long strip.
+        choices = []
+        for r in range(2, isqrt(n) + 2):
+            c = (n + r - 1) // r
+            if n % 2:
+                if r % 2 == 0:
+                    continue
+                c += 1 - c % 2
+            if c >= r:
+                choices.append(((c - r) ** 2 + 3 * (r * c - n), r, c))
+        _, rows, cols = min(choices)
+    if any(type(v) is not int or v < 1 for v in (rows, cols)):
+        raise ValueError("Specify both rows and cols as positive integers")
+    size = rows * cols
+    if size < n or (n % 2 and size % 2 == 0):
+        raise ValueError("Matrix must fit all units and preserve the center site")
+    if [rows, cols] == [len(original), len(original[0])]:
+        return original
+    if counts == [8, 8] and (rows, cols) == (4, 4):
+        return [[0, 1, 1, 0], [1, 0, 0, 1], [1, 0, 0, 1], [0, 1, 1, 0]]
+
+    # Leave the outermost opposite pairs empty first. Each occupied pair
+    # has exactly zero first moment, even for unequal bit weights.
+    def radius(index):
+        y, x = divmod(index, cols)
+        return (2 * y + 1 - rows) ** 2 + (2 * x + 1 - cols) ** 2
+
+    positions = sorted(range(size // 2), key=radius)[: n // 2]
+    pairs = _dispersed({i: count // 2 for i, count in enumerate(counts) if count >= 2})
+
+    def arrangements():
+        # Sweep the starting class along radial, row and column traversals.
+        # Rotating whole pairs preserves both the area and first moments.
+        orders = (positions, sorted(positions), sorted(positions, key=lambda i: i % cols))
+        # Bound the search effort per traversal, regardless of bank size.
+        samples = min(64, len(pairs))
+        for order in orders:
+            for sample in range(samples):
+                start = sample * len(pairs) // samples
+                sites = [None] * size
+                for pos, label in zip(order, pairs[start:] + pairs[:start], strict=True):
+                    sites[pos] = sites[-1 - pos] = label
+                if n % 2:
+                    sites[size // 2] = next(i for i, count in enumerate(counts) if count % 2)
+                yield [sites[i : i + cols] for i in range(0, size, cols)]
+
+    return min(arrangements(), key=_capacitor_score)
+
+
+def _capacitor_score(matrix):
+    """Penalize quadratic mismatch, clustering and additional vertical tracks."""
+    from mg.matching.patterns import DUMMY
+    from mg.matching.scoring import adjacency, directional_curvature
+
+    cells = [[DUMMY if i is None else str(i) for i in row] for row in matrix]
+    half = (len(cells) + 1) // 2
+    columns = list(zip(*cells))
+    transitions = [len(set(column[:half])) - 1 for column in columns]
+    area = len(cells) * len(columns)
+    return (
+        directional_curvature(cells) / area
+        + (adjacency(cells) + adjacency(columns)) / area
+        + sum(transitions) / area
+    )
 
 
 def recognize(devices, sizes, rails):
@@ -73,6 +154,128 @@ def recognize(devices, sizes, rails):
     return result
 
 
+def capacitor_key(device, unitless):
+    """Compare physical dimensions, retaining every other PDK parameter."""
+    from mg.netlist_check import _length_um
+
+    params = dict(device["params"])
+    dimensions = []
+    for key in ("width", "length"):
+        raw = params.pop("c_" + key, None)
+        if raw is None:
+            raw = params.pop(key[0], "")
+        value = _length_um(raw, unitless)[0]
+        if value is None or not 0 < value < float("inf"):
+            return None
+        dimensions.append(round(value, 9))
+    return device["model"].lower(), *dimensions, tuple(sorted(params.items()))
+
+
+def _binary_counts(counts):
+    return len(counts) >= 2 and all(count == 1 << j for j, count in enumerate(sorted(counts)))
+
+
+def _capacitor_banks(devices, grounds, supplies, unitless):
+    """Find branches sharing the same physical plate, without swapping terminals."""
+    stars = defaultdict(lambda: defaultdict(list))
+    for d in devices:
+        if d["kind"] != "cap" or not d["layout"] or len(d["nodes"]) != 2:
+            continue
+        key = capacitor_key(d, unitless)
+        a, b = map(str.upper, d["nodes"])
+        if key is None or a == b:
+            continue
+        for plate, common, branch in ((0, a, b), (1, b, a)):
+            stars[key, plate, common][branch].append(d["name"])
+
+    # Two independent arrays may share the same reference rail. Process
+    # signal plates first, so that rail alone cannot merge the arrays.
+    rails = grounds | supplies
+    claimed = set()
+    def priority(item):
+        (_, plate, common), branches = item
+        # Differential arrays can share all the bit nets. Prefer their
+        # many-branch plates over the smaller stars around individual bits.
+        return common in rails, -len(branches), plate, common
+
+    for (key, plate, common), branches in sorted(stars.items(), key=priority):
+        if len(branches) < 2:
+            continue
+        names = {n for group in branches.values() for n in group}
+        if claimed & names:
+            continue
+        reference = []
+        ground = [net for net in branches if net in grounds]
+        if common not in rails and len(ground) == 1 and len(branches[ground[0]]) == 1:
+            bits = [len(v) for n, v in branches.items() if n != ground[0]]
+            if _binary_counts(bits):
+                reference = branches.pop(ground[0])
+        nets = sorted(branches, key=lambda n: (len(branches[n]), n))
+        counts = [len(branches[n]) for n in nets]
+        item = dict(
+            kind="cap",
+            role="binary_capacitor_bank" if _binary_counts(counts) else "capacitor_bank",
+            model=key[0],
+            width_um=key[1],
+            length_um=key[2],
+            common_plate=common,
+            plate_index=plate,
+            branch_nets=nets,
+            counts=counts,
+            members=[name for net in nets for name in branches[net]],
+            termination=reference,
+            status="NOT RUN",
+        )
+        try:
+            grid(counts)
+        except ValueError as exc:
+            item.update(status="NOT AVAILABLE", reason=str(exc))
+        else:
+            claimed.update(names)
+        yield item
+
+
+def candidates(devices, grounds, supplies, unitless):
+    """Report matching intent only. Geometry and verification are separate stages."""
+    from mg.netlist_check import _length_um
+    from mg.resistor_matching import _key as resistor_key
+
+    sizes = {}
+    resistors = defaultdict(list)
+    for d in devices:
+        if not d["layout"]:
+            continue
+        if d["kind"] in ("nmos", "pmos") and len(d["nodes"]) == 4:
+            length = _length_um(d["params"].get("l", ""), unitless)[0]
+            if length and length > 0:
+                sizes[d["name"]] = (None, round(length, 9), None)
+        if d["kind"] == "res" and len(d["nodes"]) == 3:
+            nodes = tuple(map(str.upper, d["nodes"]))
+            if nodes[2] in grounds:
+                key = resistor_key(dict(d, nodes=nodes), nodes[2])
+                if key:
+                    resistors[key, nodes[2]].append(d)
+    groups = [
+        dict(item, kind="mos", status="NOT RUN")
+        for item in recognize(devices, sizes, grounds | supplies)
+    ]
+    for bank in resistors.values():
+        if len({tuple(map(str.upper, d["nodes"][:2])) for d in bank}) > 1:
+            groups.append(
+                dict(kind="res", role="resistor_bank", status="NOT RUN", members=[d["name"] for d in bank])
+            )
+    groups.extend(_capacitor_banks(devices, grounds, supplies, unitless))
+    return groups
+
+
+def needs_capacitor_placement(spec):
+    """True when the checked input has a realizable common-plate unit grid."""
+    return any(
+        group["kind"] == "cap" and group["status"] == "NOT RUN"
+        for group in spec["metrics"].get("centroid_candidates", ())
+    )
+
+
 def plan(spec, sizes, profile, policy):
     """Keep aggregate width, model, length and terminals of each SPICE leaf."""
     devices = {d["name"]: d for d in spec["devices"]}
@@ -97,12 +300,18 @@ def plan(spec, sizes, profile, policy):
                 unit //= 2
                 counts = [n * 2 for n in counts]
         try:
-            if (
-                unit < 500
-                or max(counts) > 64
-                or (item["role"] != "explicit" and any(c > 4 * s[2] for c, s in zip(counts, original)))
+            from mg.mos_rules import dimension_issue
+
+            model = profile.device(devices[names[0]]["model"])
+            issue = dimension_issue("unit W", unit / 1000, model.w_min_um, model.w_max_um,
+                                    profile.manufacturing_grid_um)
+            if issue:
+                raise ValueError(f"No legal shared finger width. {issue[1]}")
+            if item["role"] != "explicit" and any(
+                c != s[2] and profile.conventions.get("fingers", "nf") in devices[name]["params"]
+                for name, c, s in zip(names, counts, original)
             ):
-                raise ValueError("No legal shared finger width on the routing grid")
+                raise ValueError("No legal centroid preserves the specified gate counts")
             pattern = grid(counts)
         except ValueError as exc:
             if item["role"] == "explicit":
@@ -138,7 +347,18 @@ def annotate(plans, matching):
         item["placed_grid"] = group.get("grid", [group["pattern"]])
 
 
-def bundle(profile, kind, counts, *, model=None, width_um=None, length_um=None, connection="parallel"):
+def _class_label(index):
+    """Keep existing pin names and extend the series A…Z, AA, AB, …"""
+    result = ""
+    while index >= 0:
+        index, letter = divmod(index, 26)
+        result = chr(65 + letter) + result
+        index -= 1
+    return result
+
+
+def bundle(profile, kind, counts, *, model=None, width_um=None, length_um=None, connection="parallel",
+           rows=None, cols=None):
     """Create an explicit unit-cell reference. Passives default to parallel."""
     from mg.unified_layout import ADAPTERS, SKY, GF
     from math import isfinite
@@ -147,11 +367,17 @@ def bundle(profile, kind, counts, *, model=None, width_um=None, length_um=None, 
         raise ValueError("Choose nmos, pmos, res or cap")
     if (
         not isinstance(counts, list)
-        or not 2 <= len(counts) <= 8
-        or any(type(c) not in (int, float) or not 1 <= c <= 64 or int(c) != c for c in counts)
+        or len(counts) < 2
+        or any(type(c) not in (int, float) or not isfinite(c) or c < 1 or int(c) != c for c in counts)
     ):
-        raise ValueError("Specify 2..8 devices with 1..64 units per device")
+        raise ValueError("Specify at least two devices with positive integer unit counts")
     counts = list(map(int, counts))
+    shape = {}
+    if rows is not None or cols is not None:
+        if kind != "cap":
+            raise ValueError("Explicit matrix dimensions require a capacitor bank")
+        capacitor_grid(counts, rows, cols)
+        shape = dict(rows=rows, cols=cols)
     matched = connection == "matched"
     series = connection == "series"
     if series:
@@ -185,7 +411,20 @@ def bundle(profile, kind, counts, *, model=None, width_um=None, length_um=None, 
         w = width_um
     if length_um is not None:
         length = length_um
-    if any(
+    if mos:
+        from mg.mos_rules import dimension_issue
+
+        device = profile.device(model)
+        for label, size, low, high in (
+            ("unit W", w, device.w_min_um, device.w_max_um),
+            ("L", length, device.l_min_um, device.l_max_um),
+        ):
+            if type(size) not in (float, int):
+                raise ValueError(f"{label} must be numeric")
+            issue = dimension_issue(label, size, low, high, profile.manufacturing_grid_um)
+            if issue:
+                raise ValueError(issue[1])
+    elif any(
         type(x) not in (float, int)
         or not isfinite(x)
         or x <= 0
@@ -197,12 +436,13 @@ def bundle(profile, kind, counts, *, model=None, width_um=None, length_um=None, 
     suffix = "" if tech is SKY else "u"
     pins = []
     lines = []
-    for segment, (label, n) in enumerate(zip("ABCDEFGH", counts)):
+    for segment, n in enumerate(counts):
+        label = _class_label(segment)
         if mos:
             rail = "VDD" if kind == "pmos" else "VSS"
             pins.extend(["D" + label, "G" + label])
             lines.append(
-                f"XM{label} D{label} G{label} {rail} {rail} {model} W={w * n:g}{suffix} L={length:g}{suffix} {tech.fingers}={n}"
+                f"XM{label} D{label} G{label} {rail} {rail} {model} W={w * n:.12g}{suffix} L={length:.12g}{suffix} {tech.fingers}={n}"
             )
         else:
             if series:
@@ -238,7 +478,7 @@ def bundle(profile, kind, counts, *, model=None, width_um=None, length_um=None, 
         return text, dict(routing_style="hybrid", resistor_matching=connection)
     return text, dict(
         routing_style="hybrid",
-        groups=[dict(members=[line.split()[0] for line in lines], matching="common_centroid")],
+        groups=[dict(members=[line.split()[0] for line in lines], matching="common_centroid", **shape)],
     )
 
 
@@ -252,12 +492,18 @@ def _check_device_guard(snapshot, tech, kind, metal):
     bias = snapshot.get("substrate", "VDD" if kind == "pmos" else "VSS")
     for unit in units.values():
         rows[unit["row"]].append(unit)
-    for row in rows.values():
+    matrix = snapshot["matching"][0].get("grid", []) if kind == "cap" else []
+    for r, row in enumerate(rows[k] for k in sorted(rows)):
         row.sort(key=lambda unit: unit["center_nm"][0])
-        if len(row) < 3 or any(bool(d.get("dummy")) != (i in (0, len(row) - 1)) for i, d in enumerate(row)):
+        expected = [True] + [False] * (len(row) - 2) + [True]
+        if matrix:
+            if len(matrix) != len(rows):
+                raise ValueError("Unexpected centroid row count")
+            expected = [True, *(name is None for name in matrix[r]), True]
+        if len(row) < 3 or [bool(d.get("dummy")) for d in row] != expected:
             raise ValueError("Expected a dummy at both ends of each row")
-        for d in (row[0], row[-1]):
-            if set(d["terminals"].values()) != {bias} or d["model"] != row[1]["model"]:
+        for d in row:
+            if d.get("dummy") and (set(d["terminals"].values()) != {bias} or d["model"] != row[1]["model"]):
                 raise ValueError("Invalid dummy model or bias")
 
     rings = [r for r in snapshot["guard_rings"] if r.get("scope") == "devices"]
@@ -356,7 +602,7 @@ def _marker_evidence(snapshot, tech, kind, units, markers, layout):
         # terminal fanout inside a unit remains part of the PCell.
         channels = floorplan["channels"]
         edges = [c.get("edge") for c in channels]
-        if edges not in (["split"], ["bottom", "top"]):
+        if edges != ["split"] and edges != ["bottom"] + ["inner"] * (len(edges) - 2) + ["top"]:
             raise ValueError("Missing perimeter routing for centroid bundle")
         bottom = channels[0]["unit_y_nm"][0]
         top = channels[-1]["unit_y_nm"][1]
@@ -369,9 +615,9 @@ def _marker_evidence(snapshot, tech, kind, units, markers, layout):
                 if ch["edge"] == "top" and y < top:
                     raise ValueError("Upper row connected through centroid core")
         result["edges"] = edges
-        if len(channels) == 2:
-            low = channels[0]["unit_y_nm"][1]
-            high = channels[1]["unit_y_nm"][0]
+        for lower, upper in zip(channels, channels[1:]):
+            low = lower["unit_y_nm"][1]
+            high = upper["unit_y_nm"][0]
             if low >= high or not all(y <= low or y >= high for _, y in centers):
                 raise ValueError("Invalid centroid row separation")
             # Check actual horizontal metals through the entire separating

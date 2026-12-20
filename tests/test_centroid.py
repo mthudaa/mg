@@ -41,7 +41,7 @@ def test_pair_inverts_inner_and_outer():
 
 
 @pytest.mark.parametrize(
-    "counts", ([1], [1, 1], [2, -2], [True, 2], [2, 2.5], [64, 64, 2])
+    "counts", ([1], [1, 1], [2, -2], [True, 2], [2, 2.5], [64, 65, 3])
 )
 def test_reject_bad_counts(counts):
     with pytest.raises(ValueError):
@@ -103,8 +103,11 @@ def test_split_exact_width_and_reject_illegal_manual_group():
     (group,) = plan(spec, sizes, p, h)
     assert list(sizes.values()) == [(0.5, 0.5, 2)] * 2
     assert group["total_widths_nm"] == [1000, 1000]
+    # 0.25 um is legal with contacted diffusion flares (GF minimum 0.22).
+    (narrow,) = plan(spec, dict.fromkeys(sizes, (0.5, 0.5, 1)), p, h)
+    assert narrow["unit_width_nm"] == 250
     with pytest.raises(ValueError, match="legal"):
-        plan(spec, dict.fromkeys(sizes, (0.5, 0.5, 1)), p, h)
+        plan(spec, dict.fromkeys(sizes, (0.4, 0.5, 1)), p, h)
 
 
 def test_cannot_mix_mos_and_passives():

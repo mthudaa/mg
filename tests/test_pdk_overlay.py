@@ -260,14 +260,12 @@ def _netlist_text():
 
 
 def test_pipeline_runs_whole_flow_inside_overlay_and_restores(tmp_path, monkeypatch):
-    from mg import netlist_check, pipeline
+    from mg import pipeline
     overlay = _make_overlay(tmp_path)
     monkeypatch.setenv("PDKPATH", "/sentinel/before")
     monkeypatch.delenv("MG_KLAYOUT_DECK", raising=False)
     before = _env_snapshot()
-    monkeypatch.setattr(netlist_check, "check_netlist", lambda text, prof: {"issues": []})
-    monkeypatch.setattr(netlist_check, "validate_layout_netlist",
-                        lambda text, prof: {"issues": [], "devices": []})
+    # Use the real inverter preflight, including centroid candidate metadata.
     seen = {}
 
     def fake_run(netlist_input, profile, **kwargs):
@@ -288,12 +286,10 @@ def test_pipeline_runs_whole_flow_inside_overlay_and_restores(tmp_path, monkeypa
 
 
 def test_pipeline_records_the_requested_root_and_resolution_form(tmp_path, monkeypatch):
-    from mg import netlist_check, pipeline
+    from mg import pipeline
     overlay = _make_overlay(tmp_path)
     monkeypatch.delenv("MG_KLAYOUT_DECK", raising=False)
-    monkeypatch.setattr(netlist_check, "check_netlist", lambda text, prof: {"issues": []})
-    monkeypatch.setattr(netlist_check, "validate_layout_netlist",
-                        lambda text, prof: {"issues": [], "devices": []})
+    # Use the real inverter preflight, including centroid candidate metadata.
     monkeypatch.setattr(pipeline, "_with_checks_ctx", lambda *a, **k: {"all_pass": True})
     result = pipeline.spice_to_gds_with_checks(_netlist_text(), pdk="gf180mcuD",
                                                pdk_path=tmp_path)

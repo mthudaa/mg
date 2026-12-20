@@ -21,7 +21,7 @@ def test_lab4_top_to_bottom():
     ]
 
 
-@pytest.mark.parametrize("n,units", [(2, 4), (3, 6), (4, 8), (5, 10), (8, 16), (4, 24)])
+@pytest.mark.parametrize("n,units", [(2, 4), (3, 6), (4, 8), (5, 10), (8, 16), (9, 18), (4, 24)])
 def test_quadratic_spatial_error(n, units):
     groups = [[] for _ in range(n)]
     for r, row in enumerate(pattern(n, units)):

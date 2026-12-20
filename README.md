@@ -10,6 +10,13 @@ MG continues the development of [Microelectronic Block Generator (MBG)](https://
 
 [Static illustration](docs/assets/readme/mg-flow.png) · Built with [gLayout](https://pypi.org/project/glayout/) by the **OpenFASOC Team** and [gdsfactory](https://github.com/gdsfactory/gdsfactory).
 
+## What’s new in MG 0.4.0
+
+- **Independent MOS body connections.** Hybrid placement reads the fourth MOS terminal and separates well domains. Try the [body-bias inverter](examples/spice/body_bias.spice) and [see the isolation guide](docs/guides/isolation-and-bjts.md#independent-mos-body-terminals) for process support.
+- **Model-aware sizing.** MG checks finger width, gate length and grid alignment before layout. Wide devices can fold across rows and use additional contacts and metal straps. [Sizing and examples](docs/guides/design-flow.md#mos-dimensions-and-parallel-devices).
+- **Capacitor arrays from SPICE.** Try the [five-bit CDAC](examples/spice/cdac5.spice) to see how MG groups parallel MIM capacitors and chooses a two-dimensional array. [Array controls](docs/guides/devices.md#capacitor-matrices).
+- **Hierarchy and power checks.** Use `--top auto` to select a unique root. A full-RC layout can also provide [DC voltage-drop estimates](docs/guides/isolation-and-bjts.md#current-and-resistance-screening).
+
 ## Quick start
 
 Start with a two-transistor inverter. This example creates a GF180MCU-D project, checks its netlist, calculates the DC operating point, and generates a layout with physical checks.

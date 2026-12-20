@@ -20,7 +20,7 @@ second and without ngspice, Magic or gLayout. Every finding has a stable
     MIM_MIXED_STACKS     M2/M3 and M4/M5 MIM in one netlist (layout blocking)
     MIM_MIXED_DENSITY    different M2/M3 MIM models in one netlist (layout blocking)
     MIM_SIZE             M2/M3 MIM plate outside 5..100 um (layout blocking)
-    ABOVE_TESTED_CEILING more devices / nets / net degree than the regression covers
+    ABOVE_TESTED_CEILING more nets or higher net degree than the regression covers
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from collections import defaultdict
 from typing import Any, Dict, List, Optional, Tuple
 
 from mg.spice_parser import _logical_lines, _instance_fields, _bjt_multiplicity_error
+from mg.mos_rules import dimension_issue, positive_integer
 
 _SI = {"t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3, "m": 1e-3, "u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15}
 _VAL = re.compile(r"^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(meg|[tgkmunpf])?$", re.I)
@@ -88,6 +89,50 @@ def _passive_candidates(devices, unitless):
     ]
 
 
+def expand_cap_multipliers(text, profile):
+    """Lower capacitor m=N to named parallel units before placement and LVS."""
+    if not re.search(r"\bm\s*=", text, re.I):
+        return text
+    lines = _logical_lines(text)
+    occupied = {line.split()[0].lower() for line in lines if line}
+    # Guard eager string expansion, independent of device count. The demo
+    # applies its smaller request budget before this local code is reached.
+    expansion_bytes = 64 * 1024 * 1024
+    result = []
+    changed = False
+    for line in lines:
+        tokens = line.split()
+        if not tokens or tokens[0][0].upper() not in ("X", "C") or not re.search(r"\bm\s*=", line, re.I):
+            result.append(line)
+            continue
+        fields, params = _instance_fields(tokens[1:])
+        spec = profile.device(fields[-1]) if fields else None
+        if not spec or spec.kind != "cap" or not spec.layout:
+            result.append(line)
+            continue
+        count = params.get("m", "")
+        if len(re.findall(r"\bm\s*=", line, re.I)) != 1 or not positive_integer(count):
+            raise ValueError(f"{tokens[0]}: expected one positive integer capacitor m")
+        # Preserve all other tokens and keep the original name on the first unit.
+        rest = line[len(tokens[0]):]
+        rest = re.sub(r"\s+m\s*=\s*[0-9]+(?=\s|$)", "", rest, flags=re.I)
+        if re.search(r"\bm\s*=", rest, re.I):
+            raise ValueError(f"{tokens[0]}: malformed capacitor multiplier")
+        changed = True
+        if len(count) > len(str(expansion_bytes)):
+            raise ValueError(f"{tokens[0]}: capacitor expansion exceeds 64 MiB")
+        expansion_bytes -= (int(count) - 1) * (len((tokens[0] + rest).encode()) + len(count) + 4)
+        if expansion_bytes < 0:
+            raise ValueError(f"{tokens[0]}: capacitor expansion exceeds 64 MiB")
+        for i in range(1, int(count) + 1):
+            name = tokens[0] if i == 1 else f"{tokens[0]}__m{i}"
+            if i > 1 and name.lower() in occupied:
+                raise ValueError(f"{name}: capacitor unit name conflicts with an existing instance")
+            occupied.add(name.lower())
+            result.append(name + rest)
+    return "\n".join(result) + "\n" if changed else text
+
+
 def check_netlist(text: str, profile) -> Dict[str, Any]:
     """Run every check. Returns ``{"issues": [...], "metrics": {...}, "devices": [...]}``."""
     issues: List[Dict[str, Any]] = []
@@ -99,6 +144,10 @@ def check_netlist(text: str, profile) -> Dict[str, Any]:
         d.update({k: v for k, v in kw.items() if v is not None})
         issues.append(d)
 
+    try:
+        text = expand_cap_multipliers(text, profile)
+    except ValueError as exc:
+        add("CAP_MULTIPLIER", str(exc))
     lines = _logical_lines(text)
     subckts = [line_text for line_text in lines if line_text.lower().startswith(".subckt")]
     if not subckts:
@@ -289,13 +338,18 @@ def check_netlist(text: str, profile) -> Dict[str, Any]:
                     device=name,
                 )
             fingers = conv.get("fingers", "nf")
-            if fingers == "ng" and ("nf" in prm or not re.fullmatch(r"[1-9][0-9]*", prm.get("ng", "1"))):
+            wrong_key = "nf" if fingers == "ng" else "ng"
+            if wrong_key in prm or not positive_integer(prm.get(fingers, "1")):
                 add(
                     "FINGER_COUNT",
-                    f"{name}: IHP MOS uses ng for the positive integer gate count",
+                    f"{name}: {model} requires a positive integer {fingers} for the gate count",
                     device=name,
-                    hint="use ng=1 or a larger integer",
+                    hint=f"use {fingers}=1 or a larger integer",
                 )
+                continue
+            if not positive_integer(prm.get("m", "1")):
+                add("MOS_MULTIPLICITY", f"{name}: m must be a positive integer", device=name)
+                continue
             for key, lo, hi in (("w", spec.w_min_um, spec.w_max_um), ("l", spec.l_min_um, spec.l_max_um)):
                 raw = prm.get(key)
                 if raw is None:
@@ -326,24 +380,15 @@ def check_netlist(text: str, profile) -> Dict[str, Any]:
                     continue
                 if key == "w":
                     # SPICE W is the total width; the limits are per finger
-                    try:
-                        nf = max(1, int(float(prm.get(fingers, "1"))))
-                    except ValueError:
-                        nf = 1
-                    val = val / nf
+                    val /= float(prm.get(fingers, "1"))
                 label = f"{key.upper()}" + (
                     f"/{fingers}" if key == "w" and prm.get(fingers) not in (None, "1") else ""
                 )
-                if lo is not None and val < lo - 1e-9:
-                    add("SIZE_RANGE", f"{name}: {label}={val:g}um is below the minimum {lo:g}um", device=name)
-                if hi is not None and val > hi + 1e-9:
-                    add(
-                        "SIZE_RANGE",
-                        f"{name}: {label}={val:g}um exceeds "
-                        f"{hi:g}um" + (" per finger; raise nf" if key == "w" else ""),
-                        sev="error",
-                        device=name,
-                    )
+                issue = dimension_issue(label, val, lo, hi, profile.manufacturing_grid_um)
+                if issue:
+                    code, reason = issue
+                    add(code, f"{name} ({model}): {reason}", device=name,
+                        hint=f"check W/{fingers} and L against {profile.name} model and grid")
             if prm.get("m") not in (None, "1"):
                 add(
                     "MULTIPLIER",
@@ -360,8 +405,8 @@ def check_netlist(text: str, profile) -> Dict[str, Any]:
                         f"{name}: NMOS body on {nodes[3]}, not ground ({'/'.join(sorted(grounds))})",
                         sev="warning",
                         device=name,
-                        hint="intentional body bias is supported: the layout puts this "
-                        "device in a deep n-well (larger area); otherwise tie it to ground",
+                        hint="Independent NMOS bulk needs an isolated P-well and a supported "
+                        "deep N-well. Check junction bias throughout the operating range.",
                     )
                 if want == "supply" and body not in supplies:
                     add(
@@ -369,8 +414,8 @@ def check_netlist(text: str, profile) -> Dict[str, Any]:
                         f"{name}: PMOS body on {nodes[3]}, not the supply ({'/'.join(sorted(supplies))})",
                         sev="warning",
                         device=name,
-                        hint="project rule (AGENTS.md): pfet body to VDD unless the "
-                        "n-well is meant to float or be biased",
+                        hint="Hybrid routes an independent N-well tap to this terminal. "
+                        "Check junction bias throughout the operating range.",
                     )
         if spec.kind == "bjt" and letter == "X":
             sub = [t for t, n in zip(spec.terminals, nodes) if t in spec.substrate_terminals]
@@ -392,6 +437,12 @@ def check_netlist(text: str, profile) -> Dict[str, Any]:
     candidates = _passive_candidates(devices, unitless)
     if candidates:
         metrics["passive_matching_candidates"] = candidates
+    if not any(issue["severity"] == "error" for issue in issues):
+        from mg.centroid import candidates as centroid_candidates
+
+        matches = centroid_candidates(devices, grounds, supplies, unitless)
+        if matches:
+            metrics["centroid_candidates"] = matches
     if alias_counts:
         metrics["extracted_model_aliases"] = {
             m: {"device": profile.model_alias(m)["device"], "count": c}
@@ -557,8 +608,6 @@ def _check_tested_ceiling(metrics, ceil, add):
     """Warn about untested complexity without rejecting an otherwise legal circuit."""
     over = []
     if ceil:
-        if metrics['mos'] > ceil.get("mos", 1e9):
-            over.append(f"{metrics['mos']} MOS > {ceil['mos']}")
         if metrics['nets'] > ceil.get("nets", 1e9):
             over.append(f"{metrics['nets']} nets > {ceil['nets']}")
         if metrics["max_net_degree"] > ceil.get("max_net_degree", 1e9):

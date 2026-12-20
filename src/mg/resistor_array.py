@@ -7,10 +7,10 @@ import klayout.db as db
 
 def pattern(n, units):
     """Each row is mirrored. Each class visits every column pair equally."""
-    if not 2 <= n <= 8 or units <= 0 or units % (2 * n) or n * units > 128:
+    if n < 2 or units <= 0 or units % (2 * n):
         raise ValueError(
-            "Series matching needs 2..8 segments, each with a multiple "
-            "of twice the segment count, at most 128 units total"
+            "Series matching needs at least two segments, each with a multiple "
+            "of twice the segment count"
         )
     rows = []
     for r in range(units // 2):
@@ -76,10 +76,9 @@ def recognize(devices, ports, vss, vdd=None, *, exclude=()):
                 dev = right if dev is left else left
             n = len(taps) - 1
             if (
-                not 2 <= n <= 8
+                n < 2
                 or here == start
                 or len(set(taps)) != len(taps)
-                or len(units) > 128
                 or len(units) % (2 * n * n)
                 or any(b - a != len(units) // n for a, b in zip(cuts, cuts[1:]))
                 or any(

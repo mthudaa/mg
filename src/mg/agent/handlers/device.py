@@ -496,6 +496,8 @@ def centroid(args, ctx):
             profile,
             args["kind"],
             args.get("counts", [4, 4]),
+            rows=args.get("rows"),
+            cols=args.get("cols"),
             model=args.get("model"),
             width_um=args.get("width_um"),
             length_um=args.get("length_um"),

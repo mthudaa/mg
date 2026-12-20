@@ -46,11 +46,15 @@
         "path": "src/mg/analysis.py"
       },
       {
-        "lines": 425,
+        "lines": 139,
+        "path": "src/mg/body_domains.py"
+      },
+      {
+        "lines": 671,
         "path": "src/mg/centroid.py"
       },
       {
-        "lines": 2394,
+        "lines": 2417,
         "path": "src/mg/checks.py"
       },
       {
@@ -98,7 +102,7 @@
         "path": "src/mg/device_characterization.py"
       },
       {
-        "lines": 900,
+        "lines": 906,
         "path": "src/mg/device_generator.py"
       },
       {
@@ -110,7 +114,7 @@
         "path": "src/mg/drc_detail.py"
       },
       {
-        "lines": 229,
+        "lines": 236,
         "path": "src/mg/elaboration.py"
       },
       {
@@ -146,7 +150,7 @@
         "path": "src/mg/geometry_hash.py"
       },
       {
-        "lines": 1698,
+        "lines": 1957,
         "path": "src/mg/hybrid.py"
       },
       {
@@ -174,7 +178,7 @@
         "path": "src/mg/ihp_context.py"
       },
       {
-        "lines": 767,
+        "lines": 780,
         "path": "src/mg/ihp_layout.py"
       },
       {
@@ -186,7 +190,7 @@
         "path": "src/mg/ihp_placement.py"
       },
       {
-        "lines": 143,
+        "lines": 173,
         "path": "src/mg/ihp_rc.py"
       },
       {
@@ -274,6 +278,10 @@
         "path": "src/mg/mom_array_pex.py"
       },
       {
+        "lines": 39,
+        "path": "src/mg/mos_rules.py"
+      },
+      {
         "lines": 151,
         "path": "src/mg/native_ams.py"
       },
@@ -282,7 +290,7 @@
         "path": "src/mg/native_ip.py"
       },
       {
-        "lines": 659,
+        "lines": 708,
         "path": "src/mg/netlist_check.py"
       },
       {
@@ -330,7 +338,7 @@
         "path": "src/mg/pin_access.py"
       },
       {
-        "lines": 1327,
+        "lines": 1339,
         "path": "src/mg/pipeline.py"
       },
       {
@@ -378,7 +386,7 @@
         "path": "src/mg/project_templates.py"
       },
       {
-        "lines": 495,
+        "lines": 494,
         "path": "src/mg/resistor_array.py"
       },
       {
@@ -442,11 +450,11 @@
         "path": "src/mg/standard_cells.py"
       },
       {
-        "lines": 518,
+        "lines": 525,
         "path": "src/mg/unified_groups.py"
       },
       {
-        "lines": 1401,
+        "lines": 1466,
         "path": "src/mg/unified_layout.py"
       },
       {
@@ -581,7 +589,19 @@
         "path": "tests/test_bjt_order.py"
       },
       {
-        "lines": 316,
+        "lines": 118,
+        "path": "tests/test_body_domains.py"
+      },
+      {
+        "lines": 66,
+        "path": "tests/test_capacitor_matrix.py"
+      },
+      {
+        "lines": 178,
+        "path": "tests/test_cdac_matching.py"
+      },
+      {
+        "lines": 319,
         "path": "tests/test_centroid.py"
       },
       {
@@ -713,7 +733,7 @@
         "path": "tests/test_hints_intent.py"
       },
       {
-        "lines": 548,
+        "lines": 563,
         "path": "tests/test_hybrid.py"
       },
       {
@@ -937,7 +957,7 @@
         "path": "tests/test_multi_pdk_ip.py"
       },
       {
-        "lines": 228,
+        "lines": 245,
         "path": "tests/test_netlist_check.py"
       },
       {
@@ -981,7 +1001,7 @@
         "path": "tests/test_pdk_detection_preprocessing.py"
       },
       {
-        "lines": 415,
+        "lines": 411,
         "path": "tests/test_pdk_overlay.py"
       },
       {
@@ -1285,7 +1305,7 @@
         "path": "tests/test_tinytapeout_preset.py"
       },
       {
-        "lines": 116,
+        "lines": 225,
         "path": "tests/test_unified_layout.py"
       },
       {
@@ -1303,7 +1323,7 @@
     ],
     "verification_modules": [
       {
-        "lines": 2394,
+        "lines": 2417,
         "path": "src/mg/checks.py"
       },
       {

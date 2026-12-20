@@ -345,18 +345,46 @@ requires clean Magic DRC, a passing dual-engine DRC verdict, matching LVS and
 clean internal connectivity. Successful extraction, extracted simulation and
 post-layout specifications remain additional gates.
 
-The general tested GF180 ceiling is one flat `.subckt`, 12 MOS, 11 nets and
-maximum net degree 16. `tests/netlists/vref_bgr_1v2.spice` adds a larger
-MOS/PNP/resistor data point without extending that ceiling. Nested subcircuits
-are not flattened; `.param` expressions are not expanded.
+MG checks net count and fanout against the tested range for each process.
+For GF180, designs above 11 nets or a maximum net degree of 16 trigger
+an advisory. A larger device count alone does not block validation.
+Routability still depends on topology, geometry and available resources.
 
-Use 3.3 V GF180 models, the `XM` instance prefix and per-finger width and
-transistor length below 10 µm. Prefer `nf` to multiplicity for matching. Query
-`mg pdk info --pdk gf180mcuD` for model terminals and supported devices. The
-separate sky130A profile has its own support matrix, sign-off decks and
-results, which do not carry over to GF180. See the [sky130A guide](sky130.md).
+For local hierarchy, use `--top auto` for a single root or name the
+subcircuit explicitly. See [portable SPICE](multi-pdk.md) for parameter
+expansion and unit conventions.
 
-A completion claim requires the exact final GDS to pass physical checks and
-its extracted netlist to meet the configured specifications. PVT and mismatch
-coverage must be stated separately. Read the [macro guide](macros.md) for
-additional physical-interface and integration gates.
+### MOS dimensions and parallel devices
+
+Use `mg pdk info --pdk gf180mcuD` to check terminals and dimensions for the
+selected variant. The following ranges apply to core models in the shipped
+profiles. Dimensions are in µm. Keep each result with its own PDK and deck.
+
+| PDK | MOS models | Width per finger | Length | Gate count |
+|---|---|---:|---:|---|
+| GF180MCU-D | nfet_03v3, pfet_03v3 | 0.22–100 | 0.28–50 | nf |
+| SKY130A | sky130_fd_pr__nfet_01v8, sky130_fd_pr__pfet_01v8 | 0.42–99.99 | 0.15–99.99 | nf |
+| IHP SG13G2 and SG13CMOS5L | sg13_lv_nmos, sg13_lv_pmos | 0.15–10 | 0.13–10 | ng |
+
+GF180 uses the bins in `sm141064.ngspice`. SKY130A uses the TT 01v8 bins
+with an exclusive 100 µm upper edge. The IHP limits follow the valid model
+range in `cornerMOSlv.lib`. Each centered channel needs both edges on the
+5 nm manufacturing grid, giving a 10 nm step for W per finger and L.
+A layout can still fail if the installed PCell changes the requested size.
+See the [SKY130A guide](sky130.md) and [IHP guide](ihp.md).
+
+For example, a GF180 transistor specified as follows has 20 fingers of
+5 µm in each of four parallel copies. Its effective width is 400 µm.
+
+```spice
+.subckt wide D G VSS
+XM1 D G VSS VSS nfet_03v3 W=100u L=0.5u nf=20 m=4
+.ends wide
+```
+
+Use unitless microns for SKY130A and explicit SI suffixes for GF180 and IHP.
+Choose a positive integer gate count so W divided by the count is legal.
+The hybrid placer folds the resulting physical channels across rows when
+appropriate. Changing m scales the effective width and leaves W per finger
+unchanged. Automatic matching may skip a centroid if it would change an
+explicit gate count. Choose compatible counts to enable a matched array.

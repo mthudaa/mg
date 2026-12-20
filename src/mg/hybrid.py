@@ -70,12 +70,13 @@ def options(hints, devices):
     names = {d["name"].lower(): d["name"] for d in devices}
     kinds = {d["name"]: d["kind"] for d in devices}
     mos_groups = []
+    matrix_shapes = {}
     used = set()
     constraints = []
     for g in groups:
         if (
             not isinstance(g, dict)
-            or set(g) - {"members", "region", "matching"}
+            or set(g) - {"members", "region", "matching", "rows", "cols"}
             or not isinstance(g.get("members"), list)
             or not g["members"]
         ):
@@ -92,6 +93,12 @@ def options(hints, devices):
         ):
             raise ValueError("Invalid group region or matching rule")
         member_kinds = {kinds[n] for n in members}
+        if "rows" in g or "cols" in g:
+            if member_kinds != {"cap"} or not g.get("matching") or not all(
+                type(g.get(key)) is int and g[key] > 0 for key in ("rows", "cols")
+            ):
+                raise ValueError("rows and cols require an explicit capacitor centroid group")
+            matrix_shapes[frozenset(members)] = (g["rows"], g["cols"])
         if member_kinds & {"nmos", "pmos"}:
             if len(member_kinds) != 1 or len(members) < 2 or g.get("region") or not g.get("matching"):
                 raise ValueError("MOS groups require one polarity, common_centroid and no peripheral region")
@@ -107,6 +114,7 @@ def options(hints, devices):
         ratio=ratio,
         sides=sides,
         groups=constraints,
+        matrix_shapes=matrix_shapes,
         mos_groups=mos_groups,
         extensions=extensions,
         composition="composition_pins" in hints,
@@ -160,6 +168,9 @@ class Band:
     inward: int = 0
     tandem: int = 0
     supply: str = ""
+    # Signed M3 escape offsets, indexed by physical tile and electrode.
+    escapes: tuple = ()
+    exit_edge: str = ""
 
     @property
     def escape(self):
@@ -368,13 +379,36 @@ def _score(w, h, ratio):
     return w * h * (1 + 0.38 * abs(log(w / h / ratio)))
 
 
-def _choose_active(groups, weights, delta, ratio, margin, plans=()):
+def _choose_active(groups, weights, delta, ratio, margin, plans=(), *, power=False):
     candidates = {}
     for limit in (7500, 14000, 21000, 28000, 40000, 55000, 80000, 120000, float("inf")):
         rows = _active(groups, weights, delta, limit, plans)
         w, h = _measure(rows)
         candidates[w, h] = rows
-    best = min(candidates, key=lambda k: _score(k[0] + margin, k[1] + 9000, ratio))
+    if power and not plans:
+        # Equal row widths align the distributed supply feeds. Include
+        # balanced folds missed by the coarse geometric width sweep.
+        longest = max(candidates.values(), key=lambda rows: _measure(rows)[0])
+        if len(longest) == 1:
+            row = longest[0]
+            pitch = _tile(row.items[0], delta)[2]
+            for count in {len(rows) for rows in candidates.values()}:
+                limit = ((len(row.items) + count - 1) // count) * pitch
+                rows = _active(groups, weights, delta, limit, plans)
+                candidates[_measure(rows)] = rows
+
+    def cost(dimensions):
+        w, h = dimensions
+        area = _score(w + margin, h + 9000, ratio)
+        if not power:
+            return area
+        # Distributed bus delay grows quadratically with span. Penalise
+        # incomplete rows which cannot reuse an aligned vertical feed.
+        rows = candidates[dimensions]
+        unused = 1 - sum(r.width for r in rows) / (len(rows) * w)
+        return area * (1 + unused) + 0.18 * w ** 2
+
+    best = min(candidates, key=cost)
     return candidates[best], len(candidates)
 
 
@@ -405,6 +439,18 @@ def _face_channel(rows, rail, direction, delta):
         if band.dummy_pitch:
             band.dummy_pitch += 400
         band.width = sum(_tile(t, delta)[2] for t in band.items) + 2 * band.dummy_pitch
+
+
+def _external_sources(row):
+    """For one folded symmetric MOS, share the signal and expose both supply ends."""
+    if not row.supply or row.edge or len(row.items) != 1:
+        return
+    tile = row.items[0]
+    if len(tile) != 2 or tile[0]["name"] != tile[1]["name"]:
+        return
+    drain, gate, source, bulk = tile[0]["nodes"]
+    if drain != source and source == bulk == row.supply:
+        row.items = [tuple(dict(d, nodes=(source, gate, drain, bulk), swapped=True) for d in tile)]
 
 
 def _active_row(a, row, cx, y, index, body_y, delta, counts, partners, drop):
@@ -576,7 +622,7 @@ def _spines(active, banks, nets, ports, pins, vdd, vss):
     trunks = {"left": [], "right": []}
     for n in nets:
         if not needs[n]:
-            if n in (vss, vdd) or n in ports:
+            if n in (vss, vdd) or n in ports or "B" in pins[n]:
                 side = "left" if pins[n] == {"G"} or n == vss else "right"
             elif hits[n] > 1:
                 side = min(trunks, key=lambda s: len(trunks[s]))
@@ -657,12 +703,12 @@ def _device_guards(a, blocks, spine, attach, vdd, vss):
     substrate = None
     wells = []
 
-    def connect(net, box, y, *, well=False, perimeter=False, resistor=False):
-        a.ring(net, box, well, perimeter=perimeter)
+    def connect(net, box, y, *, well=False, perimeter=False, resistor=False, collar=False):
+        a.ring(net, box, well, perimeter=perimeter, collar=collar)
         side = next(s for s in spine if net in spine[s])
         x = box.left if side == "left" else box.right
         target = spine[side][net]
-        if resistor and (target > box.right if side == "left" else target < box.left):
+        if a.domains or (resistor and (target > box.right if side == "left" else target < box.left)):
             x = min((box.left, box.right), key=lambda edge: abs(edge - target))
             layer = a.layout.layer(*a.t.metals[2])
             y = _guard_tap_y(db.Region(a.cell.begin_shapes_rec(layer)), box, x, target, y)
@@ -675,15 +721,27 @@ def _device_guards(a, blocks, spine, attach, vdd, vss):
         kind = next(iter(group.values()))["kind"]
         device, ring = _guard_bounds(group.values(), a.t, [gates[k] for k in group if k in gates])
         net = vdd if kind == "pmos" else vss
+        if any(d.get("dual_gate") for d in group.values()):
+            ring = db.Box(ring.left, device.bottom - a.t.gate_guard_nm,
+                          ring.right, device.top + a.t.gate_guard_nm)
+        if a.domains:
+            bodies = {d["terminals"]["B"] for d in group.values()}
+            if len(bodies) != 1:
+                raise ValueError("A guarded block cannot contain multiple body voltages")
+            net = bodies.pop()
         y = min(d["center_nm"][1] for d in group.values())
         contact = connect(net, ring, y, well=kind == "pmos", resistor=kind == "res")
         a.rings[-1].update(
             scope="devices",
+            polarity=kind,
             rows=sorted(rows),
             device_bounds_nm=[device.left, device.bottom, device.right, device.top],
         )
         if kind == "pmos":
             wells.append(ring)
+        elif kind == "nmos" and net != vss:
+            from mg.body_domains import surround
+            substrate = surround(a, ring, net, vdd, vss, connect)
         elif kind == "nmos" or substrate is None:
             substrate = contact
         for k, dev in group.items():
@@ -700,6 +758,8 @@ def _device_guards(a, blocks, spine, attach, vdd, vss):
     # Leave distant, independently tapped wells separate. Running a large
     # resistive well under a routing channel adds unnecessary coupling.
     for lower, upper in zip(wells, wells[1:]):
+        if a.domains:
+            continue
         if upper.bottom - lower.top >= 2 * 850 + 2000:
             continue
         left, right = max(lower.left, upper.left), min(lower.right, upper.right)
@@ -815,7 +875,7 @@ def _vertical_trims(a):
 def draw(a, groups, extras, profile, folder, ports, pins, vdd, vss, delta):
     """Route each level locally on M2 and reserve M3 spines around the core."""
     policy = a.hybrid
-    if not extras and a.ordering["method"] == "connectivity" and vdd:
+    if not a.domains and not extras and a.ordering["method"] == "connectivity" and vdd:
         n, p = groups.get("nmos", []), groups.get("pmos", [])
         if len(n) == len(p) == 1 and n[0]["size"][2] == p[0]["size"][2] == 1:
             terminals = n[0]["nodes"][::2]
@@ -851,10 +911,14 @@ def draw(a, groups, extras, profile, folder, ports, pins, vdd, vss, delta):
         )
         return dims, ["res"] * len(match["grid"]), [match], []
     weights = electrical_levels(devices, vdd, vss)
+    if a.domains:
+        from mg.body_domains import partition
+        partition(groups, weights, policy["plans"], vdd, vss)
     nets = list(dict.fromkeys(n for d in devices for n in d["nodes"]))
     for rail in (vss, vdd):
         if rail and rail not in nets:
             nets.append(rail)
+    wide = _power_banks(devices, set(ports.values()), vdd, vss)
     active, trials = _choose_active(
         groups,
         weights,
@@ -862,6 +926,7 @@ def draw(a, groups, extras, profile, folder, ports, pins, vdd, vss, delta):
         policy["ratio"],
         9000 + 1100 * len(nets),
         policy.get("plans", ()),
+        power=bool(wide) and len(devices) == 1,
     )
     # Keep the functional centroid fixed. Only reserve the two edge
     # footprints once the folding search has chosen the actual rows.
@@ -905,10 +970,13 @@ def draw(a, groups, extras, profile, folder, ports, pins, vdd, vss, delta):
         and len({r.kind for r in active}) == 1
     )
     if power_rows:
-        if active[0].kind == "nmos":
+        if active[0].kind == "nmos" and active[0].items[0][0]["nodes"][3] == vss:
             _face_channel(active, vss, 1, delta)
-        if active[-1].kind == "pmos" and vdd:
+        if active[-1].kind == "pmos" and vdd and active[-1].items[0][0]["nodes"][3] == vdd:
             _face_channel(active[::-1], vdd, -1, delta)
+    if a.domains:
+        for row in active:
+            _external_sources(row)
     render = partial(
         _render,
         active=active,
@@ -924,10 +992,10 @@ def draw(a, groups, extras, profile, folder, ports, pins, vdd, vss, delta):
         vdd=vdd,
         vss=vss,
         delta=delta,
-        wide=_power_banks(devices, set(ports.values()), vdd, vss),
+        wide=wide,
     )
     trims = {}
-    if power_rows and len(active) > 1:
+    if power_rows and len(active) > 1 and not a.domains:
         # Reuse native tiles and MOS channels. Only the final array is
         # emitted, so wires, guards, pins and extraction all use one grid.
         from mg.unified_layout import Array
@@ -943,6 +1011,8 @@ def draw(a, groups, extras, profile, folder, ports, pins, vdd, vss, delta):
 
 def _signal_direction(net, pins, active, extras):
     """Infer analog macro pin direction from device usage and passive endpoints."""
+    if not active and extras and all(d["kind"] == "cap" for d in extras):
+        return "INOUT"
     if not active and any(d["kind"] == "res" and net in d["nodes"] for d in extras):
         is_loaded = any(d["kind"] == "cap" and net in d["nodes"] for d in extras)
         return "OUTPUT" if is_loaded else "INPUT"
@@ -1004,6 +1074,10 @@ def _draw_supply_pins(a, spine, taps, rail_y, wide, *, vdd, vss, width, height, 
             a.pin(net, x, y, "INOUT", use)
         else:
             a.pin(net, width // 2, y, "INOUT", use, width // 2 - 650)
+            # A passive bank has no diffusion feeds. Check the M3 spine
+            # landing and the pin centre as two access points on the same bar.
+            if local_guards and x != width // 2:
+                a.terminals.append((net + ".rail_feed", net, 3, x, y))
         ys.append(y)
         if net == vss and not local_guards:
             if net in rail_y:
@@ -1041,6 +1115,11 @@ def _render(
     cw, ch = _measure(core)
     split = 1200 if any(r.kind == "nmos" for r in active) and any(r.kind == "pmos" for r in active) else 0
     top_seam = 3500 if banks["top"] and active else 0
+    gaps = {}
+    if a.domains:
+        from mg.body_domains import spacing
+        gaps = spacing(active, vss)
+        split += sum(gaps.values())
     ch += seam + split + top_seam - reclaimed
     cw = max(cw, 6000)
     lw, lh = _measure(banks["left"])
@@ -1069,7 +1148,7 @@ def _render(
     )
     local_guards = power_rows or any(r.edge for r in active) or (standalone and bool(passive_matches))
     trim = bool(standalone and local_guards)
-    side_margin = 3450 if trim else 4800
+    side_margin = 7200 if a.domains else 3450 if trim else 4800
     x0 = lw + side_margin + left_span
     cx = x0 + cw // 2
     x1 = x0 + cw
@@ -1095,6 +1174,10 @@ def _render(
         "left": {n: x0 - dx for n, dx in left.items()},
         "right": {n: x1 + dx for n, dx in right.items()},
     }
+    if a.domains:
+        for side, nets_at_side in spine.items():
+            for name in nets_at_side:
+                nets_at_side[name] += -3500 if side == "left" else 3500
     taps = defaultdict(list)
     channels = []
     counts = Counter()
@@ -1116,6 +1199,14 @@ def _render(
         else:
             a.join(net, min(layer, 3), x, y, single=True)
         return x
+
+    # No peripheral M4 escapes in a MOS-only bank. Reinforce the long
+    # horizontal buses there, keeping the existing M2 / M3 access pattern.
+    mesh = bool(wide) and not extras and not a.domains and not any(r.edge for r in active)
+    # A metal strap connects both ends of a tall gate without changing
+    # channel geometry. Restrict it to single-device, aligned power banks.
+    dual_gate = mesh and len(a.ordering["sequence"]) == 1 and all(r.height >= 3000 for r in active)
+    reinforced = 0
 
     def via(net, x, y, layer=1):
         for i in range(layer, 3):
@@ -1157,7 +1248,8 @@ def _render(
             if location == "center" and seam and len(bases) == len(banks["bottom"]):
                 y0 += seam
             if row.kind == "pmos" and bases and rows[len(bases) - 1].kind == "nmos":
-                y0 += split
+                y0 += split - sum(gaps.values())
+            y0 += gaps.get(len(bases), 0)
             bases.append(y0)
             y0 += row.span
         if location == "center" and power_rows:
@@ -1166,6 +1258,9 @@ def _render(
                     # The exterior gates face inward. The body loop follows
                     # the active envelope locally or the full isolated bank.
                     margin = max(a.t.active_guard_nm, a.t.poly_guard_nm) if local_guards else 2100
+                    if local_guards and not a.t.local:
+                        # The S/D contact flare can extend past the channel.
+                        margin += max(0, 250 - row.height // 2)
                     top = row.inward < 0
                     body_y = base + row.offset + (row.height + margin if top else -margin)
                     rail_y[row.supply] = a.supply_y(body_y, top, half=600)
@@ -1191,6 +1286,7 @@ def _render(
             x = x0 - 800 if side == "left" else x1 + 800
             a.join(net, 1, x, bottom, single=True)
             a.wire(net, 2, x, bottom, attach(net, side, bottom))
+        matrix_drops = _place_matrices(a, rows, bases, center, len(roles))
         previous_drops = {}
         pending = defaultdict(list)
         for row, base in zip(rows, bases):
@@ -1216,6 +1312,23 @@ def _render(
             if row.kind in bodies:
 
                 def launch(net, x, y):
+                    reinforce = (mesh and net in wide) or (a.domains and net in (vss, vdd))
+                    if reinforce and row.height >= 1200 and y == base + row.height // 2:
+                        # Distribute M1-to-M3 contact along the entire diffusion.
+                        pitch = max(a.t.via[:2]) + 340
+                        pairs = 1 + (row.height - 460 - pitch) // (2 * pitch)
+                        reach = (2 * pairs - 1) * pitch // 2
+                        a.pad(a.t.metals[1], x, y, 230, reach + 230)
+                        for level in (1, 2):
+                            for dy in range(-reach, reach + 1, pitch):
+                                a.join(net, level, x, y + dy, single=True)
+                            a.pad(a.t.metals[level + 1], x, y, 230, reach + 230)
+                        if net == row.supply:
+                            supply_drops[net].append((x, y))
+                            feeds[net].add((x, y))
+                        else:
+                            drops[net].append((x, y))
+                        return
                     if not row.inward:
                         # Parallel cuts on interior supply diffusions. Keep
                         # the local gate landing and short fingers compact.
@@ -1231,6 +1344,9 @@ def _render(
                             return
                         return via(net, x, y)
                     powered = net == row.supply
+                    if not powered and a.t.local and y == base + row.height // 2:
+                        # Keep the 460 nm signal via inside the bank boundary.
+                        y += row.inward * max(0, 230 - row.height // 2)
                     shift = 0
                     if row.tandem and not powered:
                         # Mirrored signal diffusions need independent tracks.
@@ -1255,6 +1371,11 @@ def _render(
                     else:
                         drops[net].append((x, y))
 
+                if dual_gate and not row.inward:
+                    # A boundary row must keep the supply channel empty.
+                    # Do not mutate devices shared by multiple folded rows.
+                    row.items = [tuple(dict(dev, dual_gate=True) for dev in tile)
+                                 for tile in row.items]
                 _active_row(
                     a,
                     row,
@@ -1270,9 +1391,11 @@ def _render(
                 if row.tandem and (row.tandem == row.inward):
                     drops = pending
                     pending = defaultdict(list)
+            elif row.escapes:
+                drops = matrix_drops[id(row)]
             else:
                 _place_passives(a, row, center, base, index, via)
-            if row.edge == "inner":
+            if row.edge == "inner" and not row.escapes:
                 # An identical parallel bank needs one riser per electrode
                 # column. Reuse the lower outside bus instead of adding a
                 # horizontal channel between every pair of adjacent rows.
@@ -1348,6 +1471,17 @@ def _render(
                     if n in wide:
                         local_drops[n, x][lo, hi] = handle
                     a.join(n, min(layer, 3), x, y, single=True)
+                if mesh and len(xs) > 1:
+                    for x in xs:
+                        if side and x == spine[side][n] and n in wide:
+                            pitch = a.t.via[2] + 320
+                            for k in range(-4, 5):
+                                a.join(n, 3, x + k * pitch, y, single=True)
+                            a.pad(a.t.metals[4], x, y, 4 * pitch + 230, 230)
+                        else:
+                            a.join(n, 3, x, y, single=True)
+                    a.wire(n, 4, min(xs), y, max(xs), 370)
+                    reinforced += 1
                 if len(xs) > 1:
                     half = 410 if n in wide and layer == 2 and row.kind in bodies else 230
                     a.wire(n, layer, min(xs), y, max(xs), half)
@@ -1408,6 +1542,7 @@ def _render(
         },
         spines_nm=spine,
         power_banks=sorted(wide),
+        parallel_m4_buses=reinforced,
         guard_scope="devices" if local_guards else "perimeter",
         target_aspect_ratio=policy["ratio"],
         core_candidates=trials,
@@ -1502,6 +1637,78 @@ def _place_passives(a, row, center, base, index, via):
             via(net, x + tx, y + ty, layer)
 
 
+def _plan_matrix_escapes(bands, pitch, tech):
+    """Each half exits toward the closest edge, with one M3 lane per column net."""
+    count = len(bands[0].items)
+    # The M3 pad extends 0.8 um beyond each low-stack MIM access.
+    spacing = 1600 if tech.local else 1400 if bands[0].plate_clearance else 1200
+    split = (len(bands) + 1) // 2
+    extra = 0
+    for side in (bands[:split], bands[split:][::-1]):
+        edge = side[0]
+        lanes = defaultdict(dict)
+        first_net = {}
+        nets = {}
+        for row in side:
+            offsets = []
+            row.exit_edge = edge.edge
+            for column, tile in enumerate(row.items):
+                for net, x, _, _ in tile.access:
+                    direction = -1 if x < tile.box.center().x else 1
+                    key = column, direction
+                    options = lanes[key]
+                    # A riser on the original pin track may only cross
+                    # consecutive contacts belonging to the same net.
+                    if not options and first_net.setdefault(key, net) == net:
+                        lane = 0
+                    else:
+                        lane = options.setdefault(net, len(options) + 1)
+                    offsets.append(direction * lane * spacing)
+                    nets[net] = None
+            row.escapes = tuple(offsets)
+            row.nets = ()
+        edge.nets = tuple(nets)
+        for column in range(count - 1):
+            extra = max(extra, len(lanes[column, 1]) + len(lanes[column + 1, -1]))
+    for row in bands:
+        row.width = (pitch + extra * spacing) * count
+    bands[0].below = bands[0].nets
+
+
+def _place_matrices(a, rows, bases, center, first_index):
+    """Collect all internal contacts before routing the two exterior buses."""
+    endpoints = {}
+    lower = upper = None
+    for index, (row, base) in enumerate(zip(rows, bases, strict=True)):
+        if not row.escapes:
+            continue
+        if row.edge == "bottom":
+            lower, upper = defaultdict(list), defaultdict(list)
+        target = lower if row.exit_edge == "bottom" else upper
+        offsets = iter(row.escapes)
+
+        def contact(net, x, y, layer):
+            shift = next(offsets)
+            if not shift:
+                for level in range(layer, 3):
+                    a.join(net, level, x, y, single=True)
+            else:
+                # Use M4 over low-stack capacitors, M2 under high stacks.
+                horizontal = 4 if row.plate_clearance else 2
+                # SKY130's native MIM has a four-cut M2/M3 landing. Reuse
+                # its M2 pad instead of inserting a conflicting central cut.
+                start = 2 if a.t.local and layer == 3 else layer
+                for level in range(min(start, horizontal), max(start, horizontal)):
+                    a.join(net, level, x, y, single=True)
+                a.wire(net, horizontal, x, y, x + shift)
+                a.join(net, min(3, horizontal), x + shift, y, single=True)
+            target[net].append((x + shift, y))
+
+        _place_passives(a, row, center, base + row.offset, first_index + index, contact)
+        endpoints[id(row)] = target if row.edge != "inner" else {}
+    return endpoints
+
+
 def _passive_grid(tiles, strict):
     # Classify equal units by their ordered electrical terminals. Reflect the
     # second half so every class has the same geometric centroid in 1D or 2D.
@@ -1532,17 +1739,38 @@ def _periphery(a, extras, profile, folder, active, policy, vss, arrays=()):
         d["name"]: _native(a, d, profile, folder, i) for i, d in enumerate(extras) if d["name"] not in taken
     }
 
+    from mg.centroid import capacitor_key
+
+    unitless = "unitless" in (profile.data.get("units") or "")
+
     def signature(t):
         d = t.device
+        if d["kind"] == "cap":
+            key = capacitor_key(d, unitless)
+            if key:
+                return ("cap", key)
         return d["kind"], d["model"], tuple(sorted(d["params"].items()))
 
     def extract(names):
         return [tiles.pop(n) for n in names]
 
     clusters = [(extract(names), side, strict) for names, side, strict in policy["groups"]]
+    common_plates = {}
+    for bank in policy.get("capacitor_banks", ()):
+        if bank["status"] == "NOT AVAILABLE":
+            continue
+        switched = extract(bank["members"])
+        common_plates[len(clusters)] = switched[0].device["nodes"][bank["plate_index"]]
+        clusters.append((switched, None, True))
+        if bank["termination"]:
+            clusters.append((extract(bank["termination"]), None, False))
     automatic = defaultdict(list)
     for tile in tiles.values():
-        automatic[signature(tile)].append(tile)
+        key = signature(tile)
+        # Identical geometry alone cannot establish capacitor matching intent.
+        if tile.device["kind"] == "cap":
+            key = key, tile.device["nodes"]
+        automatic[key].append(tile)
     clusters.extend((items, None, False) for items in automatic.values())
     for i, plan in enumerate(arrays):
         tile = Array(a.t, f"string_{i}")
@@ -1555,21 +1783,42 @@ def _periphery(a, extras, profile, folder, active, policy, vss, arrays=()):
     cw, ch = _measure(active)
     # Bound the search even when every resistor has a different value.
     candidates = [(0, {side: [] for side in SIDES}, [], 0)]
+    dummy_index = len(extras)
     for cluster_idx, (members, fixed, strict) in enumerate(clusters):
         if len({signature(t) for t in members}) != 1:
             raise ValueError("A passive group must use identical physical units")
         ordered, matched = _passive_grid(members, strict)
         required_cols = None
+        matrix = False
+
+        def make_dummy(row, side):
+            nonlocal dummy_index
+            parent = members[0].device
+            name = f"XDUMMY_P{cluster_idx}_{row}_{side}"
+            dummy = dict(parent, name=name, dummy_of=parent["name"], nodes=(vss,) * len(parent["nodes"]))
+            unit = _native(a, dummy, profile, folder, dummy_index)
+            dummy_index += 1
+            return unit
+
         if matched and (strict or len(members) >= 6) and members[0].device["kind"] in ("res", "cap"):
-            from mg.centroid import grid
+            from mg.centroid import capacitor_grid, grid
 
             classes = defaultdict(list)
             for t in members:
                 classes[t.device["nodes"]].append(t)
             cells = list(classes.values())
-            pattern = grid([len(c) for c in cells])
+            counts = [len(c) for c in cells]
+            if members[0].device["kind"] == "cap":
+                shape = policy.get("matrix_shapes", {}).get(frozenset(t.name for t in members), ())
+                pattern = capacitor_grid(counts, *shape)
+                matrix = len(pattern) > 2
+            else:
+                pattern = grid(counts)
             required_cols = len(pattern[0])
-            ordered = [cells[i].pop(0) for row in pattern for i in row]
+            ordered = [
+                cells[i].pop(0) if i is not None else make_dummy(y, f"F{x}")
+                for y, row in enumerate(pattern) for x, i in enumerate(row)
+            ]
         compact = len(members) > 1 and members[0].device["kind"] in ("res", "cap")
         parallel = len({t.device["nodes"] for t in members}) == 1
         pitch = max(t.box.width() for t in ordered) + (1300 if compact else 5000)
@@ -1581,16 +1830,13 @@ def _periphery(a, extras, profile, folder, active, policy, vss, arrays=()):
         if compact and matched:
             # The native cell and its local accesses are identical to those
             # of a functional unit. Both plates/ends are tied to substrate.
-            for row_idx, side in product(range(2), ("L", "R")):
-                parent = ordered[0].device
-                name = f"XDUMMY_P{cluster_idx}_{row_idx}_{side}"
-                dummy = dict(parent, name=name, dummy_of=parent["name"], nodes=(vss,) * len(parent["nodes"]))
-                idx = len(extras) + cluster_idx * 4 + len(dummies)
-                dummies[row_idx, side] = _native(a, dummy, profile, folder, idx)
+            row_count = n // required_cols if required_cols else 2
+            for row_idx, side in product(range(row_count), ("L", "R")):
+                dummies[row_idx, side] = make_dummy(row_idx, side)
         for cols in range(1, n + 1):
             if n % cols or (required_cols and required_cols != cols):
                 continue
-            if compact and not parallel and n // cols > 2:
+            if compact and not parallel and not matrix and n // cols > 2:
                 continue
             bands = []
             for start in range(0, n, cols):
@@ -1613,10 +1859,15 @@ def _periphery(a, extras, profile, folder, active, policy, vss, arrays=()):
                     band.edge = "inner"
                 lo.edge, hi.edge = "bottom", "top"
                 lo.below = lo.nets
+                if matrix:
+                    _plan_matrix_escapes(bands, pitch, a.t)
             elif compact and len(bands) == 1:
                 band = bands[0]
                 band.edge = "split"
                 band.below = band.nets[::2]
+                if cluster_idx in common_plates:
+                    # Keep the sensitive common plate away from the bit buses.
+                    band.below = tuple(n for n in band.nets if n != common_plates[cluster_idx])
 
             variants.append(bands)
         trials = []
@@ -1662,7 +1913,8 @@ def _passive_matching(a, patterns):
         grid = []
         for row in rows:
             functional = [t for t in row.items if "dummy_of" not in t.device]
-            grid.append([t.name for t in functional])
+            sites = row.items[1:-1] if "dummy_of" in row.items[0].device else row.items
+            grid.append([t.name if "dummy_of" not in t.device else None for t in sites])
             for t in functional:
                 classes[t.device["nodes"]].append(t.name)
         centers = []
@@ -1671,11 +1923,18 @@ def _passive_matching(a, patterns):
             centers.append([sum(v) / len(points) for v in zip(*points)])
         if any(c != centers[0] for c in centers):
             raise ValueError("Passive centroid mismatch")
+        names = [name for line in grid for name in line if name is not None]
+        if not names:
+            raise ValueError("Centroid group contains no functional units")
         result.append(
             dict(
-                devices=sum(grid, []),
+                devices=names,
                 grid=grid,
-                pattern=sum(grid, []),
+                pattern=names,
+                rows=len(grid),
+                cols=len(grid[0]),
+                filler_units=sum(line.count(None) for line in grid),
+                edge_dummies=sum(len(row.items) - len(line) for row, line in zip(rows, grid)),
                 centroids_nm=centers,
                 common_centroid=True,
                 unit_groups=list(classes.values()),

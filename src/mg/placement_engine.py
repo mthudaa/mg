@@ -348,7 +348,7 @@ def drawn_geometry(dev: Device) -> Tuple[float, int, int]:
         w = float(dev.width) / nf
     else:
         w = dev.finger_width if dev.finger_width else 3.0
-    k = max((d for d in range(1, m + 1) if m % d == 0 and nf * d <= MAX_FOLDED_FINGERS), default=1)
+    k = max((d for d in range(1, min(m, MAX_FOLDED_FINGERS // nf) + 1) if m % d == 0), default=1)
     return w, nf * k, m // k
 
 

@@ -114,7 +114,7 @@ def lower(args, ctx, tool, callback=None):
     mapping = target / "instances.json"
     mapping.write_text(json.dumps(origins, indent=2))
     meta = dict(
-        top=args["top"],
+        top=flat.split()[1] if args["top"].lower() == "auto" else args["top"],
         pdk=profile.name,
         leaf_count=len(origins),
         model_map=args.get("model_map", {}),

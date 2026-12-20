@@ -132,24 +132,30 @@ def spec_for(args):
     allowed = {"pdk", "kind", "name", "preview_only", "wait_s"}
     if kind == "npn":
         pass
-    elif pdk in IHP_VIAS and kind in native_catalog(pdk):
+    elif kind in native_catalog(pdk) and kind.startswith(("nmos", "pmos")):
         allowed.update(("width_um", "length_um"))
         from mg.pdk_profile import by_name
 
-        device = by_name(pdk).device(native_catalog(pdk)[kind][1])
-        spec["width_um"] = (
-            inductor._units(args.get("width_um", 1.0), "width_um", device.w_min_um, 9.99, even=True) / 200
-        )
-        spec["length_um"] = (
-            inductor._units(
-                args.get("length_um", 0.5 if kind.endswith("hv") else 0.18),
-                "length_um",
-                device.l_min_um,
-                9.99,
-                even=True,
-            )
-            / 200
-        )
+        from mg.mos_rules import NATIVE_MIN_LENGTH, dimension_issue
+
+        profile = by_name(pdk)
+        model = native_catalog(pdk)[kind][1]
+        device = profile.device(model)
+        ihp = pdk in IHP_VIAS
+        for key, default, low, high in (
+            ("width_um", 1.0 if ihp else 2.0, device.w_min_um if device else None, device.w_max_um if device else None),
+            ("length_um", (0.5 if kind.endswith("hv") else 0.18) if ihp else 1.0,
+             device.l_min_um if device else None, device.l_max_um if device else None),
+        ):
+            value = args.get(key, default)
+            if type(value) not in (int, float):
+                raise ValueError(f"{key} must be numeric")
+            if key == "length_um" and low is None:
+                low = NATIVE_MIN_LENGTH.get(model)
+            issue = dimension_issue(key, value, low, high, profile.manufacturing_grid_um)
+            if issue:
+                raise ValueError(f"{model}: {issue[1]}")
+            spec[key] = float(value)
     elif kind in native_catalog(pdk):
         allowed.update(("width_um", "length_um"))
         resistor = kind.startswith(("diff_res", "metal_res", "poly_"))

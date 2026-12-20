@@ -20,10 +20,12 @@
   },
   "devices": {
     "sky130_fd_pr__nfet_01v8": {"kind": "nmos", "terminals": ["d", "g", "s", "b"], "layout": true, "sim": "mos",
-                                "w_min_um": 0.42, "w_max_um": 10.0, "l_min_um": 0.15, "l_max_um": 10.0,
+                                "w_min_um": 0.42, "w_max_um": 99.99, "l_min_um": 0.15, "l_max_um": 99.99,
+                                "note": "01v8__tt.pm3.spice uses exclusive 100 um bin edges. The last centered PCell step is 99.99 um.",
                                 "body_net": "ground"},
     "sky130_fd_pr__pfet_01v8": {"kind": "pmos", "terminals": ["d", "g", "s", "b"], "layout": true, "sim": "mos",
-                                "w_min_um": 0.42, "w_max_um": 10.0, "l_min_um": 0.15, "l_max_um": 10.0,
+                                "w_min_um": 0.42, "w_max_um": 99.99, "l_min_um": 0.15, "l_max_um": 99.99,
+                                "note": "01v8__tt.pm3.spice uses exclusive 100 um bin edges. The last centered PCell step is 99.99 um.",
                                 "body_net": "supply"},
     "sky130_fd_pr__nfet_01v8_lvt": {"kind": "nmos", "terminals": ["d", "g", "s", "b"], "layout": false, "sim": "mos",
                                     "note": "simulation only in MG"},
@@ -257,6 +259,6 @@
                      "active_layers": [[65, 20], [65, 44]], "body_layers": {"res": [[66, 20]], "bjt": [[65, 20]]},
                      "tap_layers": [[65, 44], [65, 20]],
                      "_note": "Warnings only (LAYOUT_STRIP, LOW_DENSITY). active_layers: diff + tap; res body = poly; GDS (layer, datatype)."},
-  "tested_ceiling": {"mos": 12, "nets": 13, "max_net_degree": 12,
+  "tested_ceiling": {"nets": 13, "max_net_degree": 12,
                      "evidence": "tests/netlists/sky130/, tests/test_sky130_matching.py (MOS-only; each limit is the largest passing value)"}
 }

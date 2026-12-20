@@ -1,0 +1,6 @@
+* SKY130A inverter with separate well bias pins. W and L in microns.
+* Use PB=VDD and NB=VSS as nominal bias when simulating this example.
+.subckt body_bias VDD VSS IN OUT PB NB
+XP OUT IN VDD PB sky130_fd_pr__pfet_01v8 w=2 l=0.5
+XN OUT IN VSS NB sky130_fd_pr__nfet_01v8 w=1 l=0.5
+.ends body_bias

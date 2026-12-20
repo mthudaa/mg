@@ -169,7 +169,7 @@ _HINTS_DOC = (
     "Placement hints (JSON). Accepts reusable interactive revisions from layout.edit. "
     "Conventional flat layout defaults to DesignContext. With top and no overrides the default is Unified hybrid. "
     "routing_style=hybrid accepts target_aspect_ratio, passive_placement.allowed_regions and groups "
-    "(members, region, matching). Set resistor_matching to auto (default), series (require a "
+    "(members, region, matching, and optional rows and cols for a capacitor centroid). Set resistor_matching to auto (default), series (require a "
     "compatible tapped resistor string), matched (replace resistors with two parallel two-unit branches) or off. On GF180MCU-D, composition_pins maps every signal name to "
     "input, output or inout for explicit supply ports and Metal4 power landings. "
     "RF macro planning uses rf_macros with layout.plan only. "
@@ -210,7 +210,7 @@ _HINTS_DOC = (
 
 _HIERARCHY = {
     "top": S(
-        "Select the top subcircuit and expand local hierarchy and numeric parameters before checking or layout. Unconstrained layout uses Unified connectivity placement."
+        "Select the top subcircuit (auto for a single root) and expand local hierarchy and numeric parameters before checking or layout. Unconstrained layout uses Unified connectivity placement."
     ),
     "model_map": O("Explicit leaf model aliases to selected PDK devices or @nmos / @pmos. Requires top."),
     "spice_units": S(
@@ -1044,6 +1044,8 @@ TOOLS: List[Tool] = [
                 "kind": S("Unit kind", enum=["nmos", "pmos", "res", "cap"]),
                 "model": S("Routed PDK model, default selected by adapter"),
                 "counts": A("Unit counts per device, default 4 4", items="integer"),
+                "rows": I("Capacitor matrix rows, excluding edge dummies. Set together with cols."),
+                "cols": I("Capacitor matrix columns, excluding edge dummies. Set together with rows."),
                 "connection": S(
                     "Use matched for independent resistors with four cells per resistor, series for N equal segments with a multiple of 2N units each, or parallel for parallel units",
                     enum=["parallel", "series", "matched"],

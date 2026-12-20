@@ -27,10 +27,12 @@
   },
   "devices": {
     "nfet_03v3": {"kind": "nmos", "terminals": ["d", "g", "s", "b"], "layout": true, "sim": "mos",
-                  "w_min_um": 0.22, "w_max_um": 10.0, "l_min_um": 0.28, "l_max_um": 10.0,
+                  "w_min_um": 0.22, "w_max_um": 100.0, "l_min_um": 0.28, "l_max_um": 50.0,
+                  "note": "Channel limits per finger from sm141064.ngspice model bins on the centered PCell grid.",
                   "body_net": "ground"},
     "pfet_03v3": {"kind": "pmos", "terminals": ["d", "g", "s", "b"], "layout": true, "sim": "mos",
-                  "w_min_um": 0.22, "w_max_um": 10.0, "l_min_um": 0.28, "l_max_um": 10.0,
+                  "w_min_um": 0.22, "w_max_um": 100.0, "l_min_um": 0.28, "l_max_um": 50.0,
+                  "note": "Channel limits per finger from sm141064.ngspice model bins on the centered PCell grid.",
                   "body_net": "supply"},
     "nfet_06v0": {"kind": "nmos", "terminals": ["d", "g", "s", "b"], "layout": false, "sim": "mos",
                   "note": "6 V device; the project is 3.3 V only"},
@@ -168,6 +170,6 @@
                      "active_layers": [[22, 0]], "body_layers": {"res": [[30, 0]], "bjt": [[22, 0]]},
                      "tap_layers": [[22, 0]],
                      "_note": "Warnings only (LAYOUT_STRIP, LOW_DENSITY). active_layers: COMP (diffusion incl. taps); res body = poly2; GDS (layer, datatype)."},
-  "tested_ceiling": {"mos": 12, "nets": 11, "max_net_degree": 16,
+  "tested_ceiling": {"nets": 11, "max_net_degree": 16,
                      "evidence": "tests/test_complexity_ladder.py, tests/netlists/"}
 }

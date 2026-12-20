@@ -1,0 +1,9 @@
+* GF180MCU-D, M4-M5. The last unit is the grounded termination.
+.subckt cdac5 top b0 b1 b2 b3 b4 vss
+XC0 top b0 cap_mim_2f0_m4m5_noshield c_width=10u c_length=10u m=1
+XC1 top b1 cap_mim_2f0_m4m5_noshield c_width=10u c_length=10u m=2
+XC2 top b2 cap_mim_2f0_m4m5_noshield c_width=10u c_length=10u m=4
+XC3 top b3 cap_mim_2f0_m4m5_noshield c_width=10u c_length=10u m=8
+XC4 top b4 cap_mim_2f0_m4m5_noshield c_width=10u c_length=10u m=16
+XCref top vss cap_mim_2f0_m4m5_noshield c_width=10u c_length=10u
+.ends cdac5

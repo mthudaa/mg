@@ -285,8 +285,8 @@ These constraints are enforced at every pipeline stage:
 | Constraint | Value | Notes |
 |-----------|-------|-------|
 | **Supply** | **3.3V** single | Use `nfet_03v3` / `pfet_03v3` ONLY |
-| **MOSFET W** | < 10µm | Per finger width |
-| **MOSFET L** | < 10µm | Per transistor |
+| **MOSFET W** | 0.22–100 µm | Per finger, subject to PCell grid |
+| **MOSFET L** | 0.28–50 µm | Per transistor, subject to PCell grid |
 | **Device prefix** | `XM1` (not `M1`) | Standard for gf180mcuD |
 | **Fingers vs mult** | Prefer `nf=N` over `m=N` | Better matching, compact |
 | **VDD pad** | `gf180mcu_fd_io__vdd` | Dedicated supply cell |
@@ -329,20 +329,12 @@ failure — silence from a checker is not a pass.
 
 ## ⚠️ Complexity
 
-The tested ceiling is 12 MOS / 11 nets / max net degree 16, flat (single
-`.subckt`). Device count does not predict difficulty: the 11-MOS StrongArm
-comparator and the 12-MOS clocked comparator have the same maximum net
-degree, and only the latter exposed a boundary — device-size heterogeneity
-did, not size. Read `tests/test_complexity_ladder.py` for the metrics before
-attributing a failure to circuit size. Nested `.subckt` are parsed but NOT
-flattened; `.param` is not expanded. Do not claim support above what the
-regression demonstrates.
-
-One design in the regression sits above that ceiling:
-`tests/netlists/vref_bgr_1v2.spice` (10 MOS + 4 vertical PNP + 5 poly
-resistors, 14 nets, VSS degree 21) passes all four legs. It is a single data
-point with mostly long-channel devices, not a new ceiling — `mg netlist
-check` still reports `ABOVE_TESTED_CEILING` for it.
+The flat GF180 regression includes 12-MOS designs. Net count above 11 or
+maximum degree above 16 produces an advisory. Device count by itself does
+not determine routability. Read `tests/test_complexity_ladder.py` before
+attributing a failure to circuit size. Use `--top auto` for a unique root or
+name the root for explicit hierarchy expansion. Report only the verification
+stages actually exercised on each PDK.
 
 ## ⚠️ Tapeout Gate
 

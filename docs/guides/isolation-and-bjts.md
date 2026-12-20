@@ -123,3 +123,54 @@ match and intentional collector/emitter swaps to fail:
 ```bash
 MG_BJT_PHYSICAL=1 .venv/bin/python -m pytest tests/test_bjt_lvs_physical.py -q
 ```
+
+## Independent MOS body terminals
+
+For a MOS-only circuit, specify each body as the fourth MOS node in
+drain, gate, source, body order. Expose named supply and ground ports.
+With no placement overrides, a non-rail body selects Hybrid automatically.
+The same selection applies to CLI and MCP layout generation. For example,
+try the [SKY130A body-bias inverter](../../examples/spice/body_bias.spice) from the repository root.
+
+```bash
+scripts/mg netlist check examples/spice/body_bias.spice --pdk sky130A
+scripts/mg layout generate examples/spice/body_bias.spice --pdk sky130A --layout-profile professional --pex-mode 3 --inline > result.json
+```
+
+On a hierarchical input, add `--top auto` for one root, or supply an explicit
+top name. A subcircuit literally named `auto` takes precedence. This step
+flattens local subcircuits and records the instance mapping. Expansion
+safety budgets still apply.
+
+Hybrid separates rows by body net. Each PMOS bank has a contacted N-well.
+A biased NMOS bank requires an isolated P-well with a supply-biased deep
+N-well and a grounded substrate contact. GF180MCU-D, SKY130A and SG13G2
+support this arrangement. SG13CMOS5L rejects independent NMOS wells.
+A shared DNW override and matched blocks spanning multiple body voltages
+are incompatible with this mode. Verify the actual junction bias over
+the operating range, including startup. A BODY_TIE warning calls for
+electrical review even when the intended connection passes LVS.
+
+## Current and resistance screening
+
+Hybrid can distribute several cuts over a diffusion, reinforce horizontal
+buses with M4, and contact interior gates from both ends in wide parallel
+banks. A second contact can reduce gate resistance while increasing
+capacitance. Supply-facing edges remain clear. Compare extracted loads
+and transient response for the actual circuit.
+
+Use a successful full-RC layout result to estimate a DC drop. Supply the
+design current in mA. This example assumes 0.2 mA at VDD.
+
+```bash
+python3 scripts/mg_current_screen.py --port VDD --current-ma 0.2 < result.json
+```
+
+The solver grounds one port and divides the current equally among its
+resistively connected MOS conduction terminals. It excludes fully shorted
+dummies. Reported branch currents belong to the extracted resistor graph.
+Use `--drop-mv` to check a voltage budget. Optional `--via-ma` and
+`--metal-ma-um` accept user-supplied DC ratings for the unsplit feed and
+report the required cut count and wire width. Consult the process rules for
+temperature, lifetime and current waveform. This estimate cannot qualify
+individual metal segments or replace EM analysis and biased PEX simulation.

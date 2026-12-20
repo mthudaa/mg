@@ -258,7 +258,6 @@ def generate(args, ctx) -> Result:
         from mg.agent.handlers.netlist import lower
 
         return lower(args, ctx, "layout.generate", generate)
-    from mg.agent.handlers import resolve_router_config
     from mg import pdk_profile
     from mg.placement_engine import HintError
 
@@ -266,7 +265,7 @@ def generate(args, ctx) -> Result:
         from mg.agent.handlers import rc_search
 
         return rc_search.run(args, ctx)
-    args = {**args, 'router': resolve_router_config(args)}  # preflight before any layout work
+    args = dict(args)
     fixed = resolve_fixed_geometry(args)
     try:
         r = _generate(args, ctx)
@@ -353,12 +352,15 @@ def _prepare(args, r: Result):
     Returns None (with ``r`` already carrying the failure) when the call
     cannot go on."""
     from types import SimpleNamespace
+    from mg.agent.handlers import resolve_router_config
+    from mg.centroid import needs_capacitor_placement
+    from mg.body_domains import required as needs_body_domains
 
     text, path = read_netlist(args)
     prof = profile_for(args, text)
     if not ensure_pdk(prof, r, **pdk_kwargs(args)):
         return None
-    from mg.netlist_check import check_netlist
+    from mg.netlist_check import check_netlist, expand_cap_multipliers
 
     pre = check_netlist(text, prof)
     blocking = [i for i in pre["issues"] if i["severity"] == "error" or i["code"] == "LAYOUT_UNSUPPORTED"]
@@ -368,6 +370,7 @@ def _prepare(args, r: Result):
         r.set("FAIL", f"netlist not layout-ready: {len(blocking)} blocking issue(s)")
         r.next = [f"mg netlist check {runio.rel(path)}"]
         return None
+    text = expand_cap_multipliers(text, prof)
     if prof.is_ihp and isinstance(args.get("hints"), str):
         from mg.agent.handlers.optimize import check_source
 
@@ -377,6 +380,21 @@ def _prepare(args, r: Result):
     hints = load_obj(args.get("hints"), "hints") or {}
     macro_config = load_macro_config(args.get("macro_config"))
     fixed_raw = raw_fixed_geometry(args)
+    # A recognized bank needs the hybrid unit placer. Preserve explicit
+    # backend, macro, floorplan and router choices, including project configs.
+    if (
+        not hints
+        and macro_config is None
+        and fixed_raw is None
+        and "edits" not in args
+        and not any(args.get(k) for k in ("config", "router", "placement", "forbid_metal5", "isolation"))
+        and args.get("verify", True)
+        and (needs_capacitor_placement(pre) or needs_body_domains(pre, prof))
+    ):
+        automatic = {"routing_style": "hybrid"}
+        if not resolve_router_config(dict(args, hints=automatic)):
+            hints = args["hints"] = automatic
+    args["router"] = resolve_router_config(args)
     from mg.ihp_context import explicit_native
     from mg.unified_layout import isolation_hints, requested
 
@@ -1056,10 +1074,9 @@ def plan(args, ctx, *, editing=False) -> Result:
         from functools import partial
 
         return lower(args, ctx, "layout.edit" if editing else "layout.plan", partial(plan, editing=editing))
-    from mg.agent.handlers import resolve_router_config
     from mg.placement_engine import HintError
 
-    args = {**args, 'router': resolve_router_config(args)}
+    args = dict(args)
     r = Result(tool="layout.edit" if editing else "layout.plan")
     try:
         s = _prepare(args, r)

@@ -125,6 +125,13 @@ def flatten(
         else:
             raise ValueError("unsupported statement or misplaced directive: " + op)
     top = top.lower()
+    if top == "auto" and top not in cells:
+        children = {args[-1] for _, _, instances in cells.values()
+                    for args, _ in instances if args[0].startswith("x")}
+        roots = cells.keys() - children
+        if len(roots) != 1:
+            raise ValueError("Expected one top-level subcircuit. Specify --top explicitly.")
+        top = next(iter(roots))
     if current or top not in cells:
         raise ValueError("unterminated or unknown top")
     header = headers[top] if kinds else [top, *cells[top][0]]

@@ -16,6 +16,21 @@ def mos(name, d, g, s, k="nmos", size=(1, 0.5, 2)):
     return dict(name=name, kind=k, size=size, nodes=(d, g, s, "vdd" if k == "pmos" else "vss"))
 
 
+@pytest.mark.parametrize("down", [True, False])
+def test_sky130_dummy_strap_meets_body_feed_without_metal1_notch(down):
+    from mg.unified_layout import Array
+
+    array = Array(ADAPTERS["sky130A"], "dummy")
+    dev = mos("XP", "BL", "PREB", "vdd", "pmos", (1, 0.15, 1))
+    dev["model"] = "sky130_fd_pr__pfet_01v8"
+    array.edge_dummy(dev, 5000, 5000, 0, -1, 2000, None, down=down)
+    metal = array.t.metals[1]
+    array.put(metal, db.Box(3000, 4800, 5000, 5200))
+    shapes = db.Region(array.cell.shapes(array.layout.layer(*metal))).merged()
+    assert shapes.notch_check(140).is_empty()
+    assert (db.Region(db.Box(4800, 4780, 5200, 5220)) - shapes).is_empty()
+
+
 def test_rc_pin_direction_depends_on_load_only_for_passive_networks():
     extras = [
         {"kind": "res", "nodes": ("vin", "vout")},

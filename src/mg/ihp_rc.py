@@ -1,4 +1,4 @@
-"""IHP Magic full-RC diagnostics for the flat X-device flow."""
+"""Magic full-RC diagnostics for the flat X-device flow."""
 
 from collections import defaultdict
 from pathlib import Path
@@ -27,7 +27,28 @@ def _number(value):
     return x
 
 
-def _worst(port, graph, terminals, seen, *, resistances=None):
+def _distributed_load(port, graph, index, factor, taps):
+    """Drive 1 mA split equally among conducting D/S terminals.
+
+    Conductances are in siemens. Solving with mA gives mV directly. These
+    branch currents describe the extracted network, not foundry EM limits.
+    """
+    import numpy as np
+
+    currents = np.zeros(len(index))
+    for tap in taps:
+        if tap != port:
+            currents[index[tap]] += 1 / len(taps)
+    drops = dict(zip(index, factor.solve(currents)))
+    drops[port] = 0.0
+    peak = max(abs(drops[n] - drops[other]) * g
+               for n in index for other, g in graph[n])
+    return dict(diffusion_terminals=len(taps),
+                max_drop_mv_per_ma=round(float(max(drops.values())), 8),
+                peak_branch_ma_per_ma=round(float(peak), 8))
+
+
+def _worst(port, graph, terminals, seen, *, resistances=None, mos=(), loads=None):
     """Ground the port. One amp at a terminal gives its Thevenin R in volts."""
     import numpy as np
     from scipy.sparse import csc_matrix
@@ -53,6 +74,13 @@ def _worst(port, graph, terminals, seen, *, resistances=None):
     rows, cols, vals = zip(*entries)
     size = len(index)
     factor = splu(csc_matrix((vals, (rows, cols)), shape=(size, size)))
+    if loads is not None:
+        # Exclude shorted dummies and gates. Repeated shared sites carry
+        # one share for each attached finger. Preserve a direct port tap.
+        sites = [node for device in mos if not seen.issuperset(device)
+                 for node in (device[0], device[2]) if node in seen]
+        if sites and any(n != port for n in sites):
+            loads[port] = _distributed_load(port, graph, index, factor, sites)
     current = np.zeros(size)
     maximum = 0.0
     for node in taps:
@@ -101,11 +129,12 @@ def extracted_rc(path, pairs=(), *, plate_nodes=()):
                 raise ValueError("Zero-ohm resistor requires node contraction")
             graph[a].append((b, 1 / r))
             graph[b].append((a, 1 / r))
-    values, loads, diffusion = {}, {}, {}
+    values, loads, diffusion, distributed = {}, {}, {}, {}
     for port in ports:
         seen = set()
         resistances = {port: 0.0}
-        worst = _worst(port, graph, terminals, seen, resistances=resistances)
+        worst = _worst(port, graph, terminals, seen, resistances=resistances,
+                       mos=mos, loads=distributed)
         # Report the conducting path separately from substrate, gate and
         # passive terminals. Fully shorted dummy devices carry no load.
         paths = [
@@ -135,6 +164,7 @@ def extracted_rc(path, pairs=(), *, plate_nodes=()):
             )
     return dict(
         pair_balance=balance,
+        equal_current_screen=distributed,
         discrete_capacitance_ff=round(total * 1e15, 6),
         max_port_to_diffusion_ohm=diffusion,
         max_port_to_terminal_ohm=values,

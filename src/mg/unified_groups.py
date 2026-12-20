@@ -467,6 +467,7 @@ def draw_columns(a, plan, ports, vdd, vss, delta):
         tap = 3900
     _body_loops(a, width, height, 3000, nb, nt, pb, pt, vdd, vss, tap)
     gate_sites = set()
+    compact_sites = set()
     drops = defaultdict(lambda: defaultdict(list))
     for x, pitch, clearance, tile in columns:
         for row, group in enumerate(tile):
@@ -483,6 +484,11 @@ def draw_columns(a, plan, ports, vdd, vss, delta):
             for terminal, net, _, xx, yy in a.terminals[start:]:
                 if terminal.endswith(".G"):
                     gate_sites.add((xx, yy))
+                elif terminal.endswith((".D", ".S")) and net not in (vdd, vss) and a.hybrid and h[row] < 500:
+                    # Keep the signal stack inside the outer diffusion edge.
+                    # A vertical cut pair would project into the supply channel.
+                    yy += (-1 if row else 1) * max(0, 230 - h[row])
+                    compact_sites.add((xx, yy))
                 if not terminal.endswith(".B"):
                     drops[net][xx].append(yy)
     for net, by_x in drops.items():
@@ -501,7 +507,8 @@ def draw_columns(a, plan, ports, vdd, vss, delta):
                 ty = channel[net]
                 for yy in sorted(set(ys)):
                     for level in (1, 2):
-                        a.join(net, level, x, yy, horizontal=a.deep and (x, yy) in gate_sites)
+                        a.join(net, level, x, yy, single=(x, yy) in compact_sites,
+                               horizontal=a.deep and (x, yy) in gate_sites)
                 a.wire(net, 3, x, min(ty, *ys), max(ty, *ys))
                 a.join(net, 2, x, ty, single=True)
         if net in channel:

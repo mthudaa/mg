@@ -848,8 +848,9 @@ def spice_to_gds_with_checks_ctx(
     profile = pdk_profile.for_netlist(netlist_input, pdk)
     validated = profile.validate_path(pdk_path) if pdk_path is not None else None
     pdk_profile.check_deck_override(validated)
-    from mg.netlist_check import check_netlist
+    from mg.netlist_check import check_netlist, expand_cap_multipliers
 
+    netlist_input = expand_cap_multipliers(netlist_input, profile)
     preflight = check_netlist(netlist_input, profile)
     floating = [
         issue
@@ -864,7 +865,18 @@ def spice_to_gds_with_checks_ctx(
     # models and unsupported elements are rejected before any device is built.
     from mg.netlist_check import validate_layout_netlist
 
-    validate_layout_netlist(netlist_input, profile)
+    from mg.centroid import needs_capacitor_placement
+    from mg.body_domains import required as needs_body_domains
+
+    spec = validate_layout_netlist(netlist_input, profile)
+    if (
+        mode == "analog" and add_labels and power_rails
+        and all(value is None for value in (
+            placement_config, router_config, macro_config, fixed_geometry, rail_layer, isolation, after_route
+        ))
+        and (needs_capacitor_placement(spec) or needs_body_domains(spec, profile))
+    ):
+        placement_config = {"routing_style": "hybrid"}
     with profile.env(pdk_path=validated):
         r = _with_checks_ctx(
             netlist_input,
