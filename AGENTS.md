@@ -213,7 +213,7 @@ background jobs.
 | `mg pdk list` | List supported PDK variants and whether each is installed |
 | `mg pdk info` | What is legal in a PDK: supply, device models with terminal order and size limits, which devices the layout engine supports, simulation corners, sign-off decks, the tested complexity ceiling |
 | `mg project templates` | List editable SPICE templates, ports and example bias conditions |
-| `mg project init` | Create a manual SPICE workspace with an editable subcircuit, simulation and layout JSON, and a quick-start guide |
+| `mg project init` | Create a SPICE project under the current directory |
 | `mg design init` | Create a design workspace ~/mg/<name>/ (AGENTS.md artifact layout + experiment.json) |
 | `mg design status` | Summarise a workspace: which stages ran, their status, key metrics and artifacts |
 | `mg netlist check` | Static checks before simulating or laying out: syntax, models vs the PDK catalogue, terminal counts, W/L limits and units, body ties, instance prefixes, floating nets, layout support per device, and complexity against the tested ceiling |

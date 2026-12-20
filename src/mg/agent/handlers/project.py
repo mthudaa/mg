@@ -35,7 +35,7 @@ def _cell_name(name: str, explicit: str | None) -> str:
 
 
 def _commands(directory: Path, name: str, pdk: str) -> list[str]:
-    """Use relative paths inside the guide and absolute paths in CLI suggestions."""
+    """Make the suggested paths relative to the calling directory."""
     sim = shlex.quote("@" + str(directory / "simulation.json"))
     layout = shlex.quote("@" + str(directory / "layout-args.json"))
     return [
@@ -63,11 +63,15 @@ Project `{name}` uses `{profile.name}` at {profile.supply_v:g} V nominal.
 - Edit `simulation.json` for sources, supplies and probes. Match node names
   to the subcircuit after changing ports. These are initial DC conditions.
 - Set placement hints in `layout-args.json` and router options in `design.json`.
-- MG records stage results in `experiment.json`. Recheck after every edit.
+- MG stores logs and stage results separately under `~/mg/runs` or `$MG_OUT/runs`.
+  Use `mg design status {name}` to find the results for this directory.
+- Each successful stage publishes its latest output in `hasil/<stage>/`.
+  Open `hasil/layout/{cell}.gds` after layout. Failed runs leave the previous
+  deliverables in place. Edit the sources above and keep `hasil/` for MG.
 
 ## Run from this directory
 
-Keep the same MG_OUT setting used to create the project. Use the installed
+Use the same MG_OUT setting across runs to keep their history together. Use the installed
 `mg` command or the absolute path to the repository's `scripts/mg` launcher.
 Run one command at a time and inspect each result before continuing.
 
@@ -89,7 +93,9 @@ def init(args, ctx) -> Result:
         raise UsageError("Unknown template. Run mg project templates")
     try:
         profile = pdk_profile.resolve(args.get("pdk"))
-        workspace = runio.workspace_path(name)
+        workspace = Path.cwd() / name
+        if workspace in (runio.out_root(), runio.out_root() / "runs"):
+            raise UsageError("Choose a name other than the shared runs directory")
     except ValueError as exc:
         raise UsageError(str(exc)) from exc
     spice = render_spice(template, cell, profile)
@@ -101,10 +107,8 @@ def init(args, ctx) -> Result:
     }
     result = Result(tool="project.init")
     # Reserve the workspace in a single operation. Never reuse a directory or alias.
-    if workspace != runio.out_root() / name:
-        raise UsageError("Project name resolves to another directory")
     try:
-        workspace.mkdir(parents=True, exist_ok=False)
+        workspace.mkdir()
     except FileExistsError:
         result.issue("EXISTS", f"Project {name!r} already exists", hint="Choose another project name")
         return result.set("FAIL", "Existing project left unchanged")
@@ -113,7 +117,16 @@ def init(args, ctx) -> Result:
     for filename, config in configs.items():
         (workspace / filename).write_text(json.dumps(config, indent=2) + "\n")
     (workspace / "README.md").write_text(_guide(name, cell, profile, template))
-    write_manifest(workspace, name, profile, args, created_by="mg project init", template=template, cell=cell)
+    write_manifest(
+        workspace,
+        name,
+        profile,
+        args,
+        created_by="mg project init",
+        template=template,
+        cell=cell,
+        project_format="mg.project/1",
+    )
     result.artifacts = {
         "workspace": runio.rel(workspace),
         "netlist": runio.rel(workspace / "generated_netlist.spice"),
@@ -124,7 +137,7 @@ def init(args, ctx) -> Result:
         "readme": runio.rel(workspace / "README.md"),
     }
     result.metrics = {"cell": cell, "pdk": profile.name, "template": template, "supply_v": profile.supply_v}
-    result.next = _commands(workspace, name, profile.name)
+    result.next = _commands(Path(runio.rel(workspace)), name, profile.name)
     if template == "blank":
         result.next.insert(0, f"Add devices to {result.artifacts['netlist']} before running checks")
     return result.set("PASS", f"Created {template} project at {runio.rel(workspace)}")

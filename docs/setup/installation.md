@@ -63,15 +63,28 @@ export PATH="${MG_HOME:-$HOME/.mg}/docker/bin:$PATH"
 ./install.sh docker --check
 mg pdk list
 mg project init inv --template inverter --pdk gf180mcuD
-cd ~/mg/inv
+cd inv
 mg layout generate --args @layout-args.json
 ```
 
 The Docker launcher is separate from the native launcher. Keep the PATH
 line in your shell profile to make it persistent. Jobs run in the foreground
-because each CLI container exits with the command. Projects live in
-`~/mg`, with standalone runs under `~/mg/runs`. Set `MG_OUT` to use
-another dedicated writable directory. From an external project, set
+because each CLI container exits with the command.
+
+The command `mg project init inv` creates `./inv` where you launch it.
+Use `cd inv` before running the commands in the project README. Docker
+mounts the project read-only and allows writes to its `hasil/` directory.
+
+After a successful run, look in `hasil/layout/` for GDS, PEX and macro
+views, and in `hasil/pre_simulation/summary.json` for simulation metrics.
+MG keeps the last successful files for each stage. Save manual edits
+elsewhere before rerunning. Run logs and earlier outputs stay under
+`~/mg/runs/<name>-<path-id>/` or `$MG_OUT/runs/<name>-<path-id>/`.
+The path ID separates projects with identical names. Moving a project starts
+a new run history. `mg design status inv` reports both paths. Existing
+workspaces created in the output tree keep their original layout.
+
+For other external inputs, set
 `MG_DOCKER_INPUT="$PWD"` to mount just that project read-only. The launcher
 mounts selected repository subdirectories read-only. It never needs your
 entire home directory. Files in these mounts are visible to the container.

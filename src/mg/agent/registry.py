@@ -298,8 +298,8 @@ TOOLS: List[Tool] = [
     ),
     Tool(
         "project.init",
-        "Create a manual SPICE workspace with an editable subcircuit, simulation and layout JSON, "
-        "and a quick-start guide. Existing projects are never replaced.",
+        "Create a SPICE project under the current directory. Successful runs publish files to hasil/ "
+        "and keep logs in the MG output tree. Existing projects are never replaced.",
         _obj(
             {
                 "name": S("Workspace name of 3-120 lowercase letters, digits and hyphens"),

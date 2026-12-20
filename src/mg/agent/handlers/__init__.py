@@ -26,7 +26,10 @@ def load_obj(value: Any, what: str) -> Any:
 def workspace_netlist(design: Optional[str]) -> Optional[Path]:
     if not design:
         return None
-    p = runio.workspace_path(design) / "generated_netlist.spice"
+    from mg.output_paths import _contained_path
+
+    root = runio.source_path(design)
+    p = _contained_path(root, root / "generated_netlist.spice")
     return p if p.is_file() else None
 
 
@@ -150,7 +153,7 @@ def record(
         from mg.config import repo_root
         from mg.experiment_manifest import ExperimentManifest
 
-        ws = runio.workspace_path(design)
+        ws = runio.results_path(design)
         path = ws / "experiment.json"
         if not path.is_file():
             return
@@ -202,7 +205,7 @@ def resolve_router_config(args):
             raise ValueError('design config must be a repository-relative JSON file without secrets')
         value = json.loads(path.read_text())
     elif value is None and args.get('design'):
-        workspace = runio.workspace_path(args['design']).resolve()
+        workspace = runio.source_path(args['design']).resolve()
         path = workspace / 'design.json'
         if path.exists():
             resolved = path.resolve()

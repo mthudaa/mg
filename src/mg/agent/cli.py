@@ -59,7 +59,7 @@ class Ctx:
         return self.run_dir / name
 
     def workspace(self) -> Optional[Path]:
-        return runio.out_root() / self.design if self.design else None
+        return runio.results_path(self.design) if self.design else None
 
     def stage(self, text: str) -> None:
         """Report progress; visible through `mg job status`."""
@@ -371,7 +371,7 @@ def execute(
     if run_dir is not None:
         r.run_dir = r.run_dir or runio.rel(run_dir)
         r.artifacts.setdefault("log", runio.rel(log_path))
-        _write_result(run_dir, r)
+        _write_result(ctx, r)
     r.elapsed_s = time.monotonic() - t0
     return r
 
@@ -408,7 +408,18 @@ def _call_handler(tool, args, ctx, log_path: Path) -> Result:
     return r
 
 
-def _write_result(run_dir: Path, r: Result) -> None:
+def _write_result(ctx: Ctx, r: Result) -> None:
+    run_dir = ctx.run_dir
+    if ctx.design and r.ok and r.status == "PASS":
+        from mg.agent.deliverables import publish
+
+        try:
+            project = runio.local_project(ctx.design)
+            if project:
+                r.artifacts["deliverables"] = runio.rel(publish(project, run_dir, r))
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            r.issue("DELIVERY_FAILED", str(exc), hint="Check the project's hasil directory and rerun.")
+            r.set("PARTIAL", f"{r.summary}. Deliverables remain in {run_dir}")
     try:
         (run_dir / runio.RESULT_FILE).write_text(json.dumps(r.to_dict(max_issues=500), indent=2))
     except OSError:
@@ -461,7 +472,7 @@ def job_main(run_dir_s: str) -> int:
     r.run_dir = r.run_dir or runio.rel(run_dir)
     r.artifacts.setdefault("log", runio.rel(ctx.log))
     r.elapsed_s = time.monotonic() - t0
-    _write_result(run_dir, r)
+    _write_result(ctx, r)
     import datetime as _dt
 
     runio.mark_job(

@@ -8,9 +8,9 @@ MCP, and how this module answers them:
   file descriptors 1 and 2 into ``<run_dir>/log.txt`` — Python prints, C
   library output and inherited subprocess output alike — so the only thing
   that reaches the agent is the JSON envelope.
-* **Where did it go?** Every call gets a run directory. Inside a design
-  workspace (``--design NAME``) it is the stage directory of the AGENTS.md
-  artifact layout (``~/mg/<name>/lvs/`` ...); otherwise
+* **Where did it go?** Every call gets a run directory. Inside an
+  imported design workspace it is a stage directory. Local projects keep stages
+  in a separate per-project directory under ``~/mg/runs``. Other calls use
   ``~/mg/runs/<timestamp>-<tool>-<id>/``. Nothing is overwritten: a
   second run of a stage gets ``lvs-2/``.
 * **Calls that outlive a tool timeout.** Shell tools in agent harnesses
@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as _dt
+import hashlib
 import json
 import os
 import signal
@@ -33,7 +34,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional, Tuple
 
-from mg.output_paths import output_root, new_run_directory, _contained_path, _component
+from mg.output_paths import output_root, new_run_directory, run_category, _contained_path, _component
 
 JOB_FILE = "job.json"
 REQUEST_FILE = "request.json"
@@ -52,6 +53,52 @@ def out_root() -> Path:
 def workspace_path(name: str) -> Path:
     root = out_root()
     return _contained_path(root, root / safe_name(name))
+
+
+def local_project(name: str) -> Optional[Path]:
+    """Recognize new source projects from inside the project or its parent."""
+    name = safe_name(name)
+    cwd = Path.cwd()
+    for folder in (cwd, cwd / name):
+        if folder.name != name or folder.is_symlink():
+            continue
+        manifest = folder / "experiment.json"
+        if not manifest.is_file() or manifest.is_symlink():
+            continue
+        data = read_json(manifest)
+        if not isinstance(data, dict) or data.get("experiment_id") != name:
+            continue
+        metadata = data.get("metadata")
+        if isinstance(metadata, dict) and metadata.get("project_format") == "mg.project/1":
+            return folder
+    return None
+
+
+def source_path(name: str) -> Path:
+    return local_project(name) or workspace_path(name)
+
+
+def results_path(name: str) -> Path:
+    """Separate identically named projects without registering user paths globally."""
+    project = local_project(name)
+    if project is None:
+        return workspace_path(name)
+    key = hashlib.sha256(os.fsencode(project)).hexdigest()[:12]
+    root = run_category("runs")
+    return _contained_path(root, root / f"{name}-{key}")
+
+
+def _prepare_project(project: Path, base: Path) -> None:
+    """Keep the editable inputs read-only and track stage results in the run tree."""
+    netlist = _contained_path(project, project / "generated_netlist.spice")
+    if not netlist.is_file():
+        raise FileNotFoundError(f"Missing project netlist: {netlist}")
+    base.mkdir(parents=True, exist_ok=True)
+    manifest = _contained_path(base, base / "experiment.json")
+    if not manifest.exists():
+        manifest.write_bytes((project / "experiment.json").read_bytes())
+    snapshot = _contained_path(base, base / "generated_netlist.spice")
+    snapshot.write_bytes(netlist.read_bytes())
 
 
 def rel(path: Any) -> str:
@@ -85,8 +132,11 @@ def safe_name(name: str) -> str:
 
 def new_run_dir(tool_id: str, design: Optional[str] = None, stage: Optional[str] = None) -> Path:
     if design:
-        base = workspace_path(design)
-        if not base.is_dir():
+        base = results_path(design)
+        project = local_project(design)
+        if project:
+            _prepare_project(project, base)
+        elif not base.is_dir():
             raise FileNotFoundError(
                 f"design workspace {design!r} does not exist under {rel(out_root())}; "
                 f"create it with: mg design init {design}"

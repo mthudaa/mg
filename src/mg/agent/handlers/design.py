@@ -45,7 +45,7 @@ def write_manifest(ws, name, profile, args, *, created_by, **metadata):
         manifest.set_artifact("prompt", "prompt.txt")
     if (ws / "generated_netlist.spice").is_file():
         manifest.set_artifact("netlist", "generated_netlist.spice")
-    manifest.write(ws, repository_root=repo_root(), output_root=runio.out_root())
+    manifest.write(ws, repository_root=repo_root(), output_root=ws.parent)
 
 
 def init(args, ctx) -> Result:
@@ -99,11 +99,12 @@ def init(args, ctx) -> Result:
 def status(args, ctx) -> Result:
     r = Result(tool="design.status")
     name = runio.safe_name(args["name"])
-    ws = runio.workspace_path(name)
+    ws = runio.source_path(name)
+    runs = runio.results_path(name)
     if not ws.is_dir():
         raise FileNotFoundError(f"no workspace {name!r} under {runio.rel(runio.out_root())}")
     stages = {}
-    for d in sorted(ws.iterdir()):
+    for d in sorted(runs.glob("*")):
         if not d.is_dir():
             continue
         res = runio.read_json(d / runio.RESULT_FILE)
@@ -117,10 +118,13 @@ def status(args, ctx) -> Result:
             "elapsed_s": res.get("elapsed_s"),
         }
     r.metrics = {"stages": stages}
-    r.artifacts = {"workspace": runio.rel(ws)}
+    r.artifacts = {"workspace": runio.rel(ws), "runs": runio.rel(runs)}
+    if runs != ws and (ws / "hasil").is_dir() and not (ws / "hasil").is_symlink():
+        r.artifacts["deliverables"] = runio.rel(ws / "hasil")
     for f in ("generated_netlist.spice", "spec.json", "experiment.json", "prompt.txt", "design.json"):
-        if (ws / f).is_file():
-            r.artifacts[f.split(".")[0]] = runio.rel(ws / f)
+        path = runs / f if f == "experiment.json" and (runs / f).is_file() else ws / f
+        if path.is_file():
+            r.artifacts[f.split(".")[0]] = runio.rel(path)
     done = [k for k, v in stages.items() if v["status"] == "PASS"]
     bad = [k for k, v in stages.items() if v["status"] in ("FAIL", "PARTIAL")]
     r.set(

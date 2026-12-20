@@ -8,7 +8,7 @@ from mg import ip_package as packages
 
 from mg.agent.envelope import Result
 from mg.agent import runio
-from mg.agent.handlers.benchmark import views as _read_views, sha
+from mg.agent.handlers.benchmark import views as _read_views, sha, view_path
 from mg.config import repo_root
 from mg.output_paths import _artifact_path, _artifact_view
 
@@ -218,7 +218,7 @@ def _generate(args, ctx):
         if args.get("macro_config") is not None:
             raise ValueError("macro_config applies only to SPICE input")
         source = args["manifest"]
-    source = _artifact_path(source, repository=Path(repo_root()))
+    source = view_path(source)
     if source.name == "manifest.json":
         checked = check({"package": str(source)}, ctx)
         if checked.status != "PASS":

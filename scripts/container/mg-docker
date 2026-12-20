@@ -18,7 +18,7 @@ opts=(--rm -i --pull=never --network=none --cap-drop=ALL --security-opt=no-new-p
       -e XDG_CACHE_HOME=/tmp/.cache -e XDG_CONFIG_HOME=/tmp/.config
       -e "MG_LIBRELANE_IMAGE_ID=$MG_DIGITAL_ID"
 )
-if [[ ${1:-} != --check-runtime ]]; then
+if [[ ${1:-} != --check-runtime && "${1:-} ${2:-}" != "project init" ]]; then
     mkdir -p "$out"
     opts+=(--mount "type=bind,src=$out,dst=$out")
 fi
@@ -31,18 +31,92 @@ readonly_mount "$root/projects/chipathon2026/designs/notebooks/chipathon2026-D/s
 for part in pyproject.toml src scripts examples tests/netlists tests/netlists_extra tests/benchmarks tests/rtl; do
     [[ ! -e "$root/$part" ]] || readonly_mount "$root/$part"
 done
-case "$cwd/" in
-    "$out/"*|"$root/"|"$root/examples/"*|"$root/tests/netlists/"*|"$root/tests/rtl/"*) ;;
-    *)
-        if [[ -n ${MG_DOCKER_INPUT:-} ]]; then
-            input=$(realpath -e "$MG_DOCKER_INPUT")
-            [[ "$input" != / && "$input" != "$HOME" && "$input" != "$root" && "$cwd/" == "$input/"* ]] ||
-                { echo 'Select a dedicated project folder containing the current directory' >&2; exit 2; }
-            readonly_mount "$input"
-        else
-            cwd=$root
-        fi ;;
-esac
+# The parent can be HOME. Only expose an empty staging directory for creation,
+# then publish the validated project on the same filesystem without replacing it.
+if [[ ${1:-} == project && ${2:-} == init ]]; then
+    stage=$(mktemp -d "$cwd/.mg-init.XXXXXXXX")
+    # This directory is private, empty on creation and never holds user files.
+    trap 'find "$stage" -maxdepth 2 -depth -delete' EXIT
+    opts+=(--mount "type=bind,src=$stage,dst=/tmp/mg-init")
+    for arg in "$@"; do
+        if [[ $arg == @*.json && -f ${arg:1} ]]; then
+            file=${arg:1}
+            [[ $file != */* && $file != .* && ! -L $file ]] || {
+                echo 'Use a local JSON filename for project init' >&2
+                exit 2
+            }
+            readonly_mount "$cwd/$file" "/tmp/mg-init/$file"
+        fi
+    done
+    result=$(docker run "${opts[@]}" -w /tmp/mg-init "$MG_DOCKER_ID" "$root/scripts/mg" "$@" --inline) ||
+        { code=$?; printf '%s\n' "$result"; exit "$code"; }
+    for project in "$stage"/*/; do
+        [[ -d "$project" ]] || continue  # --help creates no project
+        project=${project%/}
+        name=${project##*/}
+        if [[ "$cwd/$name" == "$out/runs" || "$cwd/$name" == "$out" ]]; then
+            echo "The shared runs directory is reserved" >&2
+            exit 2
+        fi
+        mv -nT -- "$project" "$cwd/$name" || [[ -e "$cwd/$name" ]]
+        if [[ -d "$project" ]]; then
+            printf '%s\n' '{"schema":"mg.result/1","tool":"project.init","ok":true,"status":"FAIL","summary":"Existing project left unchanged","metrics":{},"artifacts":{},"issues":[{"code":"EXISTS","severity":"error","message":"Project already exists","hint":"Choose another project name"}],"next":[]}'
+            exit 1
+        fi
+    done
+    printf '%s\n' "$result"
+    exit 0
+fi
+
+# Only mount the requested source project, read-only. Keep the host path so
+# native and Docker jobs for the same directory use the same output history.
+is_project() {
+    [[ $1 != "$HOME" && $1 != / && -d $1 && ! -L $1 && -f $1/experiment.json && ! -L $1/experiment.json &&
+       -f $1/design.json ]] && grep -q '"mg.project/1"' "$1/experiment.json"
+}
+project=
+if is_project "$cwd"; then
+    project=$cwd
+else
+    prev=
+    for arg in "$@"; do
+        case "$arg" in
+            --design=*|--name=*) name=${arg#*=} ;;
+            @*/*.json) name=${arg:1}; name=${name#"$cwd/"}; name=${name%/*} ;;
+            *)
+                case "$prev" in
+                    --design|--name|status) ;;
+                    *) prev=$arg; continue ;;
+                esac
+                name=$arg ;;
+        esac
+        if [[ $name =~ ^[a-z0-9-]{3,120}$ ]] && is_project "$cwd/$name"; then
+            project=$cwd/$name
+            break
+        fi
+        prev=$arg
+    done
+fi
+if [[ -n $project ]]; then
+    readonly_mount "$project"
+    # Docker may publish final artifacts, but cannot edit project sources.
+    [[ ! -L "$project/hasil" ]] || { echo 'MG refuses a symlink at hasil' >&2; exit 2; }
+    mkdir -p "$project/hasil"
+    opts+=(--mount "type=bind,src=$project/hasil,dst=$project/hasil")
+else
+    case "$cwd/" in
+        "$out/"*|"$root/"|"$root/examples/"*|"$root/tests/netlists/"*|"$root/tests/rtl/"*) ;;
+        *)
+            if [[ -n ${MG_DOCKER_INPUT:-} ]]; then
+                input=$(realpath -e "$MG_DOCKER_INPUT")
+                [[ "$input" != / && "$input" != "$HOME" && "$input" != "$root" && "$cwd/" == "$input/"* ]] ||
+                    { echo 'Select a dedicated project folder containing the current directory' >&2; exit 2; }
+                readonly_mount "$input"
+            else
+                cwd=$root
+            fi ;;
+    esac
+fi
 if [[ ${1:-} == --librelane ]]; then
     shift
     # Explicit trust boundary for flows starting sibling containers.

@@ -1261,7 +1261,7 @@ def view(args, ctx) -> Result:
     r = Result(tool="layout.view", status="PASS")
     target = args.get("run")
     if not target and args.get("design"):
-        base = runio.out_root() / runio.safe_name(args["design"])
+        base = runio.results_path(args["design"])
         cands = sorted(base.glob("layout*/layout.json"), key=lambda p: p.stat().st_mtime)
         if not cands:
             raise FileNotFoundError(f"no layout run in workspace {args['design']}")

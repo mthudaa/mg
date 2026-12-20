@@ -55,7 +55,7 @@ List editable SPICE templates, ports and example bias conditions.
 
 ## `mg project init`
 
-Create a manual SPICE workspace with an editable subcircuit, simulation and layout JSON, and a quick-start guide. Existing projects are never replaced.
+Create a SPICE project under the current directory. Successful runs publish files to hasil/ and keep logs in the MG output tree. Existing projects are never replaced.
 
 | argument | type | description |
 | :--- | :--- | :--- |
