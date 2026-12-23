@@ -259,7 +259,7 @@ def test_sky130_deck_uses_the_pdk_mismatch_switch_not_the_gf180_one(tmp_path):
     assert "mc_mm_switch" not in nominal and "seed" not in nominal
 
 
-def test_gf180_mismatch_deck_text_is_unchanged(tmp_path):
+def test_gf180_mismatch_deck_uses_its_own_switch_and_the_option_seed(tmp_path):
     from mg.analysis import Testbench
     tb = Testbench(DIODES.replace("sky130_fd_pr__nfet_01v8", "nfet_03v3")
                    .replace("sky130_fd_pr__pfet_01v8", "pfet_03v3"),
@@ -267,8 +267,8 @@ def test_gf180_mismatch_deck_text_is_unchanged(tmp_path):
                    probes=["VN"], workdir=str(tmp_path))
     tb.mismatch, tb.seed = True, 4
     deck = tb.build_deck([], ["op"])
-    assert ".param sw_stat_mismatch=1" in deck and "set seed=4" in deck
-    assert "mc_mm_switch" not in deck and ".option seed" not in deck
+    assert ".param sw_stat_mismatch=1" in deck and ".option seed=4" in deck and "set seed" not in deck
+    assert "mc_mm_switch" not in deck
 
 
 @needs_sim

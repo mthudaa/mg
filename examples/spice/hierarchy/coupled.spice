@@ -1,0 +1,8 @@
+* Two instances of one spiral cell in a single electromagnetic domain.
+.subckt winding P N
+XL P N mg_spiral
+.ends winding
+.subckt coupled P1 N1 P2 N2
+Xprimary P1 N1 winding
+Xsecondary P2 N2 winding
+.ends coupled

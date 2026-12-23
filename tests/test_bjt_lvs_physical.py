@@ -63,7 +63,9 @@ def test_native_bjt_lvs_detects_collector_emitter_swap(tmp_path, model):
         assert implicit["match"], implicit
         bad = run_lvs(gds, cell_name=name, netlist_content=schematic(True),
                       workdir=tmp_path / "swapped")
-        scaled = run_lvs(gds, cell_name=name, netlist_content=schematic(params="par=2 dtemp=0"),
+        # m is the device count. par only scales the mismatch sigma in the
+        # models, so the PDK setup leaves it out of the comparison.
+        scaled = run_lvs(gds, cell_name=name, netlist_content=schematic(params="m=2 dtemp=0"),
                          workdir=tmp_path / "scaled")
     assert not bad["match"] and bad["status"] == "FAIL", bad
     assert not scaled["match"] and scaled["status"] == "FAIL", scaled

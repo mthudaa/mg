@@ -273,6 +273,25 @@ def ring_reserve(ctx, rules, router_config) -> float:
     return ring_outer_offset(ctx, rules, power, ring_layer) + band + 2 * sp
 
 
+def edge_rail_offset(index, margin=3.0, rail_width=2.0):
+    """Distance to track centre, indexed independently on each side."""
+    return margin + (margin + rail_width * 1.5) * index
+
+
+def edge_rail_margin(ctx, power, pitch, current):
+    """Extend the search grid to include every tap without moving the grid."""
+    import math
+
+    count = max(len(ctx.power_nets), len(ctx.ground_nets))
+    if not count:
+        return current
+    power = power or {}
+    width = power.get("rail_width", 2.0)
+    last = edge_rail_offset(count - 1, power.get("margin", 3.0), width)
+    extra = last + width / 2 + pitch - current
+    return current + max(0, math.ceil(extra / pitch)) * pitch
+
+
 def add_power_rails(
     ctx,
     top,
@@ -336,11 +355,17 @@ def add_power_rails(
     n_drops = max(2, int(span // drop_pitch) + 1)
     created, total_drops = [], 0
     pad = rules.via_footprint(access_layer, rail_layer)
-    stack = (
-        pdk.via_component(access_layer, rail_layer)
-        if hasattr(pdk, "via_component")
-        else via_stack(pdk, access_layer, rail_layer, centered=True)
-    )
+    if rules.explicit_stack(access_layer, rail_layer):
+        from gdsfactory import Component
+        from mg.design_context import Via
+        from mg.router import _draw_cut_array
+
+        stack = Component()
+        _draw_cut_array(stack, pdk, rules, Via("", 0, 0, access_layer, rail_layer, pad))
+    elif hasattr(pdk, "via_component"):
+        stack = pdk.via_component(access_layer, rail_layer)
+    else:
+        stack = via_stack(pdk, access_layer, rail_layer, centered=True)
 
     def add_drop(net, kind, k, dx, dy, orientation):
         """One via drop on a rail: geometry, obstacles and the net's access point."""
@@ -436,13 +461,15 @@ def add_power_rails(
                 )
         return {"rails": created, "drops": total_drops, "ring_sides": 4}
 
-    for idx, (net, kind) in enumerate(supplies):
+    levels = {"vdd": 0, "vss": 0}
+    for net, kind in supplies:
         # VDD above the design, VSS below; extra supplies stack outwards.
-        step = margin + rail_width * 1.5
+        offset = edge_rail_offset(levels[kind], margin, rail_width)
+        levels[kind] += 1
         if kind == "vdd":
-            y = bb.ymax + margin + step * (idx // 2)
+            y = bb.ymax + offset
         else:
-            y = bb.ymin - margin - step * (idx // 2)
+            y = bb.ymin - offset
         # Land the rail on a routing track. Everything the router emits is
         # grid-aligned, and the pitch is what keeps it legal; an off-grid rail
         # drop is the one thing that can violate spacing against a route.

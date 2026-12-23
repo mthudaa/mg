@@ -45,8 +45,12 @@ def dimensions(inst):
         w /= ng
         if kind not in MOS:
             lo = 0.5 if kind == "res" else 2.0
-            if min(w, length_um) < lo - 1e-9 or max(w, length_um) > 100 or nm(w) % 10 or nm(length_um) % 10:
-                raise ValueError(f"{model} requires {lo}..100 um on a 10 nm grid")
+            # rhigh is a continuous poly strip. The PCell has no 100 um
+            # length limit. Keep the original L and both end contacts.
+            if min(w, length_um) < lo - 1e-9 or nm(w) % 10 or nm(length_um) % 10:
+                raise ValueError(f"{model} requires W/L >= {lo} um on a 10 nm grid")
+            if w > 100 or (model != "rhigh" and length_um > 100):
+                raise ValueError(f"{model} exceeds the supported PCell dimensions")
         return round(w, 9), round(length_um, 9), ng * mult
     if model == "pnpmpa":
         if not params:
@@ -83,6 +87,10 @@ def build(profile, inst, gates, folder, *, resistor_array=False):
             dict(pdk=profile.name, kind=kind + "_" + model.split("_")[1], width_um=w, length_um=length)
         )
     else:
+        # The Magic fringe MOM generator measures w along the axis
+        # KLayout extracts as l. Adapt at generation, never at LVS.
+        if model == "cap_cmomf":
+            w, length = length, w
         spec = dict(
             kind=kind,
             pcell="pnpMPA" if model == "pnpmpa" else model,
@@ -92,7 +100,9 @@ def build(profile, inst, gates, folder, *, resistor_array=False):
         )
     folder.mkdir(parents=True, exist_ok=True)
     if kind in MOS and gates == 1:
-        layout, cell, pins = dev.native(spec, profile, folder)
+        # This explicit native interface extends individual M1 contact pads.
+        # The gLayout interface exports already strapped terminals on M2.
+        layout, cell, pins = dev.magic_native(spec, profile, folder)
         points = {k: v[1].center() for k, v in pins.items()}
     else:
         layout, cell = dev.pcell(spec, profile, folder, gates=gates)

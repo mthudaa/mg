@@ -1,0 +1,8 @@
+* Two physical contacts on P. Y branches to several devices.
+.subckt p2p A B C D Y VDD VSS
+M1 N A VSS VSS nch W=1u L=0.5u
+M2 Y B N VSS nch W=2u L=0.5u
+M3 P C VDD VDD pch W=3u L=0.5u
+M4 Y D P VDD pch W=2u L=0.5u
+M5 Y A VSS VSS nch W=1u L=0.5u
+.ends p2p

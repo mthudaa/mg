@@ -2,7 +2,7 @@
 operating-point confirmation, loop break, Tian loop gain, load step).
 
 Fast tests use a fake Testbench that answers the DC-grid session analytically; the
-slow test runs a synthetic feedback fixture with sky130A devices and is skipped without ngspice.
+slow test runs the real sky130A LDO source netlist and is skipped without ngspice.
 """
 import cmath
 import math
@@ -23,9 +23,9 @@ from mg.measure import (LdoUsageError, bind_ldo_ports, find_loop_breaks, insert_
 from mg.specs import Spec
 
 ROOT = Path(__file__).resolve().parent.parent
-SKY = ROOT / "tests" / "fixtures" / "ldo"
-SRC = (SKY / "source.spice").read_text()
-PEX = (SKY / "reordered.spice").read_text()
+SKY = ROOT / "tests" / "netlists" / "sky130"
+SRC = (SKY / "ldo_v12_source.spice").read_text()
+PEX = (SKY / "ldo_v12_pex.spice").read_text()
 S130 = pdk_profile.resolve("sky130A")
 needs_sky = pytest.mark.skipif(not (shutil.which("ngspice") and S130.installed()),
                                reason="ngspice + sky130A models required")
@@ -101,7 +101,7 @@ def test_handler_turns_a_bad_port_into_a_usage_error(tmp_path):
     from mg.agent.handlers import measure as hm
     ctx = SimpleNamespace(path=lambda n: tmp_path / n, stage=lambda *_: None, design=None)
     with pytest.raises(UsageError, match="not a port"):
-        hm.ldo({"netlist": str(SKY / "source.spice"), "pdk": "sky130A",
+        hm.ldo({"netlist": str(SKY / "ldo_v12_source.spice"), "pdk": "sky130A",
                 "ports": {"vout": "NOPE"}}, ctx)
 
 
@@ -231,12 +231,12 @@ def test_handler_status_partial_when_points_unconfirmed(tmp_path):
            "conditions": {"n_confirmed": 17, "n_counted": 17, "n_samples": 18}}
     ctx = SimpleNamespace(path=lambda n: tmp_path / n, stage=lambda *_: None, design=None)
     with mock.patch("mg.measure.measure_ldo", return_value=out):
-        r = hm.ldo({"netlist": str(SKY / "source.spice"), "pdk": "sky130A"}, ctx)
+        r = hm.ldo({"netlist": str(SKY / "ldo_v12_source.spice"), "pdk": "sky130A"}, ctx)
     assert r.status == "PARTIAL" and any(i["code"] == "OP_UNCONFIRMED" for i in r.issues)
     out["metrics"] = {"op_confirmed": False, "vout_min_v": None, "vout_max_v": None}
     out["conditions"].update(n_confirmed=0, n_counted=0, n_samples=1)
     with mock.patch("mg.measure.measure_ldo", return_value=out):
-        r = hm.ldo({"netlist": str(SKY / "source.spice"), "pdk": "sky130A"}, ctx)
+        r = hm.ldo({"netlist": str(SKY / "ldo_v12_source.spice"), "pdk": "sky130A"}, ctx)
     assert r.status == "PARTIAL" and "nan" not in r.summary.lower()
     assert any("--cl" in i.get("hint", "") for i in r.issues)
 
@@ -259,7 +259,7 @@ def _run_handler(tmp_path, out, **extra):
     from mg.agent.handlers import measure as hm
     ctx = SimpleNamespace(path=lambda n: tmp_path / n, stage=lambda *_: None, design=None)
     with mock.patch("mg.measure.measure_ldo", return_value=out):
-        return hm.ldo({"netlist": str(SKY / "source.spice"), "pdk": "sky130A", **extra}, ctx)
+        return hm.ldo({"netlist": str(SKY / "ldo_v12_source.spice"), "pdk": "sky130A", **extra}, ctx)
 
 
 def test_recovered_points_cap_the_status_at_partial_and_are_named(tmp_path):
@@ -409,7 +409,7 @@ def test_registry_and_flow_expose_the_ldo_recipe():
 # -- slow: the real source netlist ------------------------------------------------
 
 @needs_sky
-def test_feedback_fixture_reduced_grid():
+def test_real_ldo_source_reduced_grid():
     out = measure_ldo(SRC, pdk="sky130A", supplies=[1.8], temps=[27.0], loads=[0.0, 1e-3],
                       dynamic="none", workdir=tempfile.mkdtemp())
     m = out["metrics"]

@@ -180,6 +180,8 @@ class DRCResult:
             "elapsed": round(self.elapsed, 3),
             "message": self.message,
             "compatibility": self.raw.get("compatibility"),
+            "magic_decks": self.raw.get("magic_decks"),
+            "primary_deck": self.raw.get("primary_deck"),
             "deck_config": self.deck_config,
             "run_modes": self.raw.get("run_modes"),
             "deep_discrepancy": self.raw.get("deep_discrepancy"),
@@ -455,7 +457,7 @@ class MagicDRC(DRCEngine):
         res.report_path = raw.get("report_path")
         res.log_path = raw.get("log_path")
         res.raw = raw
-        if raw.get("compatibility"):
+        if raw.get("compatibility") and raw.get("primary_deck") != "installed":
             res.deck = raw["compatibility"].get("patched_tech", res.deck)
             res.tool = raw["compatibility"].get("engine", res.tool)
         status = raw.get("status")

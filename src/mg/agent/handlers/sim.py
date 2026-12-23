@@ -140,12 +140,28 @@ def _confirm(r: Result, tb, raw_op, probe_names, ctx) -> bool:
 
 
 def run(args, ctx) -> Result:
+    if any(k in args for k in ("top", "model_map", "spice_units")):
+        from mg.agent.handlers.netlist import lower
+
+        return lower(args, ctx, "sim.run", run)
     from mg.analysis import Testbench
 
     r = Result(tool="sim.run")
     timeout = timeout_arg(args)
-    text, path = read_netlist(args)
-    prof = profile_for(args, text)
+    if "components" in args:
+        from mg.agent.handlers.components import prepare
+
+        prepared = prepare(args, r, ctx)
+        if prepared is None:
+            return r
+        circuit, prof = prepared
+        text = circuit.source
+        path = ctx.path("schematic.spice")
+        path.write_text(text)
+        r.artifacts["schematic"] = runio.rel(path)
+    else:
+        text, path = read_netlist(args)
+        prof = profile_for(args, text)
     if not ensure_pdk(prof, r, **pdk_kwargs(args)):
         return r
     cell = subckt_name(text)
@@ -231,7 +247,11 @@ def run(args, ctx) -> Result:
         # and the wrong supply current. These are measured in the same op run
         # but reported separately (metrics.supply_currents), not as probes.
         have = {str(p).lower() for p in (tb.probes or tb.ports)}
-        op_extra = [f"i(Vsupply{i})" for i in range(len(supplies)) if f"i(vsupply{i})" not in have]
+        op_extra = [
+            f"i(Vsupply{i})"
+            for i, node in enumerate(supplies)
+            if not tb.is_ground(node) and f"i(vsupply{i})" not in have
+        ]
         for i, node in enumerate(supplies):
             probe_names[f"i(Vsupply{i})"] = f"i(Vsupply{i}) [{node}]"
         tb.probes = list(tb.probes or tb.ports) + op_extra

@@ -290,6 +290,7 @@ class RoutePlan:
     #: geometry below is real but does not connect the whole net. A partial
     #: plan is never marked ``complete`` on the context.
     partial: bool = False
+    route_choices: List[Tuple[str, int]] = field(default_factory=list)
 
     def wire_length(self) -> float:
         return sum(s.length() for s in self.segments)
@@ -437,6 +438,7 @@ class DesignContext:
     """
 
     name: str = "top"
+    bridge_clearances: Tuple[BoundingBox, ...] = field(default=(), init=False, repr=False)
 
     # logical design ---------------------------------------------------
     devices: Dict[str, Device] = field(default_factory=dict)

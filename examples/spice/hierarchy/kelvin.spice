@@ -1,0 +1,9 @@
+* Independent primary return and secondary reference, grounded at the bench.
+.subckt load P G
+XC P G G mg_mom_cap
+.ends load
+.subckt kelvin A RET OP ON VSS
+XB A RET OP ON VSS mg_balun
+XP OP VSS load
+XN ON VSS load
+.ends kelvin

@@ -254,10 +254,38 @@ def apply_metal5_check(r: Result, prof, gds_path, min_rail_um=None) -> None:
 def generate(args, ctx) -> Result:
     """layout.generate. A TinyTapeout preset (or ``forbid_metal5``) adds the
     post-layout Metal5 scan on top of the layout, sign-off and PEX legs."""
+    if "optimize_area" in args:
+        args = dict(args)
+        if args.pop("optimize_area"):
+            from mg.agent.handlers import area_search
+
+            return area_search.run(args, ctx)
+    if "component_slots" in args and ("components" not in args or args.get("top") or args.get("physical_hierarchy")):
+        return Result(tool="layout.generate").set("FAIL", "component_slots needs a flat component assembly")
+    if args.get("wide_rf_bus") and ("components" not in args or args.get("top") or args.get("physical_hierarchy")):
+        return Result(tool="layout.generate").set("FAIL", "wide_rf_bus requires a flat component assembly")
+    if "resistor_alternative" in args:
+        from mg.sky_resistor import generate_alternative
+
+        args = dict(args)
+        if args.pop("resistor_alternative"):
+            return generate_alternative(args, ctx, generate)
+    if (args.get("physical_hierarchy") and not args.get("top")) or (
+        "em_ports" in args and not args.get("physical_hierarchy")
+    ):
+        return Result(tool="layout.generate").set(
+            "FAIL", "Use --top and --physical-hierarchy for hierarchical layout and EM"
+        )
     if any(k in args for k in ("top", "model_map", "spice_units")):
         from mg.agent.handlers.netlist import lower
 
         return lower(args, ctx, "layout.generate", generate)
+    if "components" in args:
+        from mg.agent.handlers.components import generate as assemble
+
+        return assemble(args, ctx)
+    if args.get("antenna_diodes"):
+        return Result(tool="layout.generate").set("FAIL", "antenna_diodes applies to component assemblies")
     from mg import pdk_profile
     from mg.placement_engine import HintError
 
@@ -265,6 +293,9 @@ def generate(args, ctx) -> Result:
         from mg.agent.handlers import rc_search
 
         return rc_search.run(args, ctx)
+    from mg.agent.handlers import pair_feedback
+
+    request = args
     args = dict(args)
     fixed = resolve_fixed_geometry(args)
     try:
@@ -343,6 +374,8 @@ def generate(args, ctx) -> Result:
             )
             if r.status in ("PASS", "PARTIAL"):
                 r.set("FAIL", f"{r.summary}; FIXED_GEOMETRY_NOT_RUN".lstrip("; "))
+    if fixed is None and pair_feedback.automatic(request):
+        return pair_feedback.refine(request, ctx, r)
     return r
 
 
@@ -398,7 +431,9 @@ def _prepare(args, r: Result):
     from mg.ihp_context import explicit_native
     from mg.unified_layout import isolation_hints, requested
 
-    hints = isolation_hints(prof, hints, args.get("isolation"))
+    from mg.adaptive_hv import cell_placement, manual_hints
+
+    hints = manual_hints(isolation_hints(prof, hints, args.get("isolation")))
     if explicit_native(prof, hints) or requested(hints):
         isolation = args.get("isolation")
         if isolation is not None and requested(hints):
@@ -431,6 +466,10 @@ def _prepare(args, r: Result):
 
     pcfg = PlacementConfig(verbosity=1, hints=hints, **(args.get("placement") or {}))
     rcfg = layout_router_config(prof, args.get("router"))
+    if cell_placement(hints):
+        rcfg.direction_mode = "strict"
+        if "ripup_iterations" not in (args.get("router") or {}):
+            rcfg.ripup_iterations = 4
     # routing intent in the hints file: structure checked here so both
     # layout.plan and layout.generate fail fast (unknown nets: pipeline)
     from mg.routing_intent import validate_net_rules, validate_power
@@ -447,6 +486,20 @@ def _prepare(args, r: Result):
         pcfg=pcfg,
         rcfg=rcfg,
     )
+
+
+def _default_frame(prof, hints, macro_config, professional=False):
+    """The macro config a run gets when the caller gave none.
+
+    Generate, plan and edit share it: the frame is part of the outline that the
+    rows are chosen for, so a plan without it could show other rows.
+    """
+    from mg.adaptive_hv import cell_placement
+
+    framed = prof.is_ihp or (professional and prof.name == "sky130A")
+    if macro_config is None and framed and not cell_placement(hints):
+        return {"guardring": "ordinary"}
+    return macro_config
 
 
 def _hint_failed(r: Result, e: HintError) -> Result:
@@ -494,7 +547,11 @@ _HINT_HELP = {
 
 
 def differential_pins(ports):
-    """Keep the N/S edges available for mirrored signal pins about the vertical axis."""
+    """Keep the N/S edges available for mirrored signal pins about the vertical axis.
+
+    The names do not tell which transistor stands on the left, so the pins
+    follow the placement.
+    """
     names = {port.lower(): port for port in ports}
     if not {"vdd", "vss"} <= names.keys():
         return None
@@ -502,9 +559,8 @@ def differential_pins(ports):
     for stems, edge in [(("in", "vin"), "N"), (("out", "vout"), "S")]:
         for stem in stems:
             if {stem + "n", stem + "p"} <= names.keys():
-                groups.append(
-                    {"pins": [names[stem + "n"], names[stem + "p"]], "edge": edge, "symmetric": True}
-                )
+                pins = [names[stem + "n"], names[stem + "p"]]
+                groups.append({"pins": pins, "edge": edge, "symmetric": True, "ordered": False})
                 break
     # Multiple pairs compete for feedthroughs. Preserve the default floorplan
     # until explicit pin groups are supplied for these macros.
@@ -512,13 +568,17 @@ def differential_pins(ports):
         return {"pins": {names["vdd"]: {"edge": "W"}, names["vss"]: {"edge": "E"}}, "groups": groups}
 
 
-def _balance_gate(r):
-    unbalanced = [
+def _unbalanced(metrics):
+    return [
         pair
-        for pair in r.metrics.get("diff_pairs", [])
+        for pair in metrics.get("diff_pairs", [])
         if pair["mismatch_um"] > 0.05 * max(pair["length_p_um"], pair["length_n_um"])
         or pair["vias_p"] != pair["vias_n"]
     ]
+
+
+def _balance_gate(r):
+    unbalanced = _unbalanced(r.metrics)
     r.metrics["unbalanced_pairs"] = unbalanced
     r.metrics["pair_limits"] = {"max_length_fraction": 0.05, "equal_via_count": True}
     if unbalanced:
@@ -528,6 +588,11 @@ def _balance_gate(r):
             hint="Inspect diff_pairs and change pin placement or axis",
         )
     return not unbalanced
+
+
+def _pair_objection(res):
+    """The balance gate of the professional profile, asked while the rows can still change."""
+    return "left pair routes unbalanced" if _unbalanced(res["context"].metrics) else None
 
 
 def _generate(args, ctx) -> Result:
@@ -545,10 +610,52 @@ def _generate(args, ctx) -> Result:
     return _generate_context(args, ctx, prepared, cell, result)
 
 
+def _retry_mim_vias(pdk, hints, run):
+    """Restrict the single layout retry to an isolated GF180 Via4 antenna violation."""
+    if not isinstance(hints, dict) or pdk != "gf180mcuD" or "mim_antenna_relief" in hints:
+        return False
+    if (
+        hints.get("routing_style") not in ("hybrid", "adaptive_hv")
+        and hints.get("placement_style") != "hybrid"
+    ):
+        return False
+    drc = run["drc_signoff"]
+    rules = {rule for row in drc.get("results", ()) for rule in row.get("rules", {})}
+    return (
+        drc.get("verdict") == "FAIL"
+        and rules == {"ANT.16_i_ANT.12"}
+        and run["lvs"].get("match")
+        and run["verification"].get("clean")
+        and run["pex_evidence"].get("valid")
+    )
+
+
+def _antenna_layers(pdk, hints, run):
+    """Only attempt a jump for an identified, lower-level antenna rule."""
+    if not isinstance(hints, dict) or "antenna_jump_layers" in hints:
+        return []
+    if (
+        hints.get("routing_style") not in ("hybrid", "adaptive_hv")
+        and hints.get("placement_style") != "hybrid"
+    ):
+        return []
+    drc = run["drc_signoff"]
+    rules = {rule for row in drc.get("results", ()) for rule in row.get("rules", {})}
+    if pdk == "gf180mcuD":
+        levels = {"ANT.16_i_ANT.3": 2, "ANT.16_i_ANT.4": 3}
+    elif pdk in ("ihp-sg13g2", "ihp-sg13cmos5l"):
+        levels = {f"Ant.{rule}_Metal{k}": k for rule in ("b", "e") for k in (2, 3)}
+    else:
+        return []
+    if drc.get("verdict") != "FAIL" or not rules <= levels.keys():
+        return []
+    return sorted(levels[r] for r in rules)
+
+
 def _generate_native(args, ctx, prepared, cell, r: Result) -> Result:
     """Collect native/unified physical evidence before preparing professional views."""
     from mg.pipeline import spice_to_gds_with_checks
-    from mg.unified_layout import requested
+    from mg.unified_layout import IsolationUnavailable, requested
 
     text, prof, hints = prepared.text, prepared.prof, prepared.hints
     issue_code = "UNIFIED_LAYOUT" if requested(hints) else "IHP_LAYOUT"
@@ -563,6 +670,10 @@ def _generate_native(args, ctx, prepared, cell, r: Result) -> Result:
             placement_config=hints,
             **pdk_kwargs(args),
         )
+    except IsolationUnavailable as exc:
+        return r.set("NOT AVAILABLE", str(exc)).issue(
+            "ISOLATION_UNAVAILABLE", str(exc), hint="Select a PDK with isolated NMOS wells"
+        )
     except ValueError as exc:
         r.issue(
             issue_code,
@@ -570,10 +681,75 @@ def _generate_native(args, ctx, prepared, cell, r: Result) -> Result:
             hint="Check device sizes, placement hints and PDK selection",
         )
         return r.set("FAIL", str(exc))
+    selected = ctx.run_dir
+    packing = res["metrics"].get("packing")
+    if (
+        packing
+        and packing["selected"] != "weighted"
+        and not (res["all_pass"] and res["pex_evidence"]["valid"])
+    ):
+        # A smaller routed outline is only a proposal. Rebuild the reference
+        # from the original netlist and preserve both sets of sign-off files.
+        ctx.stage("Rechecking the weighted floorplan after compact placement")
+        trial = ctx.run_dir / "weighted_retry"
+        trial.mkdir(exist_ok=True)
+        control = dict(hints, compact_placement=False)
+        try:
+            baseline = spice_to_gds_with_checks(
+                text,
+                pdk=prof.name,
+                outdir=str(trial),
+                pex_mode=mode,
+                placement_config=control,
+                **pdk_kwargs(args),
+            )
+        except ValueError as exc:
+            r.metrics["packing_retry"] = dict(status="FAIL", reason=str(exc))
+        else:
+            rejected = selected / "verification.json"
+            rejected.write_text(json.dumps(res, default=str, indent=2) + "\n")
+            r.artifacts["rejected_packing_report"] = runio.rel(rejected)
+            r.metrics["rejected_packing"] = packing
+            selected, res, hints = trial, baseline, control
+    layers = _antenna_layers(prof.name, hints, res)
+    if layers or _retry_mim_vias(prof.name, hints, res):
+        if layers:
+            ctx.stage("Checking gate antenna jumpers against the PDK deck")
+            retry, options = "antenna_retry", dict(antenna_jump_layers=layers)
+            trial = ctx.run_dir / "antenna_retry"
+        else:
+            ctx.stage("Checking a lower Via4 density against GF180 ANT.16_i_ANT.12")
+            retry, options = "mim_retry", dict(mim_antenna_relief=True)
+            trial = ctx.run_dir / "mim_via_retry"
+        trial.mkdir(exist_ok=True)
+        try:
+            alternate = spice_to_gds_with_checks(
+                text,
+                pdk=prof.name,
+                outdir=str(trial),
+                pex_mode=mode,
+                placement_config=dict(hints, **options),
+                **pdk_kwargs(args),
+            )
+        except ValueError as exc:
+            r.metrics[retry] = dict(status="FAIL", reason=str(exc))
+        else:
+            accepted = alternate["all_pass"] and alternate["pex_evidence"]["valid"]
+            info = dict(layers=layers) if layers else dict(rule="ANT.16_i_ANT.12", pitch_nm=880)
+            r.metrics[retry] = dict(status="PASS" if accepted else "FAIL", **info)
+            # Retain both independent sign-off records. Publish only the
+            # selected candidate's GDS, schematic, views and extraction.
+            other = selected if accepted else trial
+            rejected = other / "verification.json"
+            rejected.write_text(json.dumps(res if accepted else alternate, default=str, indent=2) + "\n")
+            r.artifacts["rejected_report"] = runio.rel(rejected)
+            if accepted:
+                selected, res = trial, alternate
     pex = res["pex"].get("pex_path")
     r.metrics.update(
         res["metrics"],
         pdk=prof.name,
+        final_outline=res.get("final_outline"),
         cell=cell,
         all_pass=res["all_pass"],
         drc=res["drc"].get("clean"),
@@ -591,14 +767,14 @@ def _generate_native(args, ctx, prepared, cell, r: Result) -> Result:
     )
     _drc_issues(r, res)
     _lvs_issues(r, res)
-    report = ctx.run_dir / "verification.json"
+    report = selected / "verification.json"
     report.write_text(json.dumps(res, default=str, indent=2) + "\n")
     for key, value in dict(
         res["views"],
         report=report,
         gds=res["gds_path"],
         svg=res["svg_path"],
-        spice=ctx.run_dir / f"{cell}.spice",
+        spice=selected / f"{cell}.spice",
         pex=pex,
     ).items():
         if value and Path(value).is_file():
@@ -683,13 +859,13 @@ def _generate_context(args, ctx, prepared, cell, r: Result) -> Result:
         if args.get("macro_config") is None and macro_config is None and not hints and fixed_raw is None:
             from mg.agent.handlers import subckt_ports
 
+            pcfg.local_compensation = prof.name == "gf180mcuD"
             macro_config = differential_pins(subckt_ports(text))
             if macro_config:
                 r.metrics["inferred_pin_groups"] = macro_config["groups"]
                 if prof.name == "sky130A" or prof.is_ihp:
                     macro_config["guardring"] = "ordinary"
-    if macro_config is None and (prof.is_ihp or (professional and prof.name == "sky130A")):
-        macro_config = {"guardring": "ordinary"}
+    macro_config = _default_frame(prof, hints, macro_config, professional)
     outdir = ctx.run_dir
     ctx.stage("placement + routing" + (" + sign-off" if args.get("verify", True) else ""))
     if args.get("verify", True):
@@ -705,6 +881,7 @@ def _generate_context(args, ctx, prepared, cell, r: Result) -> Result:
             macro_config=macro_config,
             isolation=args.get("isolation"),
             fixed_geometry=fixed_raw,
+            reject=_pair_objection if professional else None,
             **pdk_kwargs(args),
         )
     else:
@@ -802,6 +979,8 @@ def _context_artifacts(r, res, args, prof, cell, outdir, snap):
         "pdk": prof.name,
         "cell": cell,
         "size_um": snap["size_um"],
+        "final_outline": res.get("final_outline"),
+        "boundary_reserve": lctx.metrics.get("boundary_reserve"),
         "area_um2": round(snap["size_um"][0] * snap["size_um"][1], 2),
         "devices": len(snap["devices"]),
         "routed_nets": m.get("routed_nets"),
@@ -823,11 +1002,28 @@ def _context_artifacts(r, res, args, prof, cell, outdir, snap):
             }
             for x in (res.get("power_rails") or {}).get("rails", [])
         ]
+    for key in (
+        "routing_style",
+        "route_choices",
+        "fixed_slots_um",
+        "access_trials",
+        "packing",
+        "row_packing",
+        "placement_weighted_hpwl",
+        "device_generator",
+        "local_compensation",
+        "finger_bridges",
+        "bridge_bends",
+        "bridge_phase",
+    ):
+        if key in lctx.metrics:
+            r.metrics[key] = lctx.metrics[key]
     arts = {
         "gds": res.get("gds_path"),
         "layout_txt": outdir / "layout.txt",
         "layout_json": outdir / "layout.json",
         "svg": res.get("svg_path"),
+        "rejected_rows": outdir / "rejected_rows",
     }
     views = res.get("views")
     if views:
@@ -946,6 +1142,23 @@ def _context_result(r, res, args, prepared, outdir, mode) -> Result:
             r.metrics["extracted_rc"] = extracted_rc(r.artifacts["pex"], r.metrics.get("diff_pairs", []))
         except (ValueError, RuntimeError, ImportError, OSError) as exc:
             r.metrics["extracted_rc"] = {"status": "NOT AVAILABLE", "reason": str(exc)}
+        if args.get("layout_profile") == "professional" and r.metrics.get("lvs_match") and r.metrics.get("diff_pairs"):
+            from mg.internal_rc import internal_balance
+
+            try:
+                checks = internal_balance(r.artifacts["sch_spice"], r.artifacts["pex"], r.metrics["diff_pairs"])
+                r.metrics["internal_pair_rc"] = checks
+                for check in checks:
+                    if check["status"] != "PASS":
+                        r.issue(
+                            "INTERNAL_PAIR_RC",
+                            f"{check['nets']}: internal RC balance {check['status']} (strict target <2%)",
+                            severity="warning",
+                            hint="Review terminal resistance diameter and discrete branch capacitance",
+                        )
+            except (KeyError, ValueError, RuntimeError, ImportError, OSError) as exc:
+                r.issue("INTERNAL_PAIR_RC", str(exc), severity="warning",
+                        hint="Check extracted conductor mapping and resistor values")
     legs = (
         f"DRC magic={r.metrics['drc_magic']}, sign-off={r.metrics['drc_signoff']}, "
         f"LVS={'match' if r.metrics['lvs_match'] else 'MISMATCH'}, "
@@ -1032,7 +1245,10 @@ def _routing_intent_report(r: Result, lctx, res) -> None:
                     ref=f"nets.{net}.waypoints[{i}]",
                     net=net,
                 )
-        r.metrics["waypoints_ok"] = all(all(v.get("waypoints_reached", [True])) for v in applied.values())
+        r.metrics["waypoints_ok"] = all(
+            all(v.get("waypoints_reached", [])) and all(v.get("locked_legs", []))
+            for v in applied.values()
+        )
     if m.get("diff_pairs"):
         r.metrics["diff_pairs"] = m["diff_pairs"]
         r.metrics["diff_pair_length_mismatch_um"] = m.get("diff_pair_length_mismatch_um")
@@ -1143,7 +1359,7 @@ def plan(args, ctx, *, editing=False) -> Result:
                 placement_config=s.pcfg,
                 router_config=s.rcfg,
                 verbosity=1,
-                macro_config=s.macro_config,
+                macro_config=_default_frame(s.prof, s.hints, s.macro_config),
                 isolation=args.get("isolation"),
                 fixed_geometry=s.fixed_raw,
                 place_only=True,
@@ -1178,7 +1394,15 @@ def plan(args, ctx, *, editing=False) -> Result:
         "floorplan": m.get("floorplan"),
         "hint_overlaps": overlaps,
     }
-    for key in ("guard_rings", "matched_arrays", "symmetry_declared", "symmetry_declared_ignored"):
+    for key in (
+        "guard_rings",
+        "matched_arrays",
+        "symmetry_declared",
+        "symmetry_declared_ignored",
+        "packing",
+        "row_packing",
+        "device_generator",
+    ):
         if m.get(key):
             r.metrics[key] = m[key]
     r.artifacts.update(
@@ -1289,6 +1513,13 @@ def view(args, ctx) -> Result:
         raise UsageError("pass the run directory of a layout.generate call")
     p = Path(target)
     if p.is_dir():
+        report = p / "pair_feedback.json"
+        if report.is_file():
+            from mg.agent.handlers.pair_feedback import MAX_TRIALS
+
+            choice = json.loads(report.read_text())["selected"]
+            if choice in {f"pair_grid_{index}" for index in range(1, MAX_TRIALS + 1)}:
+                p = p / choice
         if (p / "default_pins.selected").is_file():
             p = p / "default_pins"
         p = p / "layout.json"

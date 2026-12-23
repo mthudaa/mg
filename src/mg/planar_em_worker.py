@@ -33,14 +33,22 @@ def run():
     oxide = csx.AddMaterial("dielectric", epsilon=3.9)
     oxide.AddBox([x[0], y[0], 0], [x[-1], y[-1], cfg["oxide_top"]], priority=2)
     for name, layer in cfg["sheets"].items():
-        thick = layer["thickness_um"] * 1e-6
-        sheet = csx.AddConductingSheet(name, conductivity=1 / (layer["ohms"] * thick), thickness=thick)
+        thick = layer.get("sheet_thickness_um", layer["thickness_um"]) * 1e-6
+        if layer.get("perfect_conductor"):
+            sheet = csx.AddMetal(name)
+        else:
+            sheet = csx.AddConductingSheet(name, conductivity=1 / (layer["ohms"] * thick), thickness=thick)
         for polygon in layer["polygons"]:
             sheet.AddPolygon(
                 points=np.asarray(polygon).T, norm_dir="z", elevation=layer["center_um"], priority=10
             )
     for index, cut in enumerate(cfg["vias"]):
-        via = csx.AddMaterial("via_" + str(index), kappa=cut["kappa"])
+        if "ohms" in cut:
+            # The connection must survive when the cut is narrower than
+            # the enclosing FDTD cells. Terminate it on both metal planes.
+            via = csx.AddLumpedElement("via_" + str(index), ny="z", caps=True, R=cut["ohms"])
+        else:
+            via = csx.AddMaterial("via_" + str(index), kappa=cut["kappa"])
         via.AddBox(cut["start"], cut["stop"], priority=6)
     if cfg["feeds"]:
         metal = csx.AddMetal("fixture")

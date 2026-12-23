@@ -76,7 +76,7 @@ The live path, confirmed by what design scripts actually import and call
 ```
 design script
   -> mg.pipeline.spice_to_gds_with_checks(netlist)
-       -> mg.pipeline.spice_to_gds(netlist_input, ...)   # layout
+       -> mg.legacy_flow.spice_to_gds(netlist_input, ...)   # layout
        -> mg.checks.run_drc / run_lvs / run_pex          # verification
 ```
 
@@ -86,8 +86,9 @@ expected to call — see `AGENTS.md`'s "Primary Pipeline API" section and
 
 ### 2. Know there are two distinct pipeline flows — do not conflate them
 
-`core/pipeline.py` defines **two** independent SPICE-to-GDS flows that look
-similar but use different placement/routing engines underneath:
+MG has **two** independent SPICE-to-GDS flows that look similar but use
+different placement/routing engines underneath. The default lives in
+`src/mg/pipeline.py`, the first generation in `src/mg/legacy_flow.py`:
 
 | Flow | Entry points | Placement | Routing | Used by the live design-script path? |
 |---|---|---|---|---|

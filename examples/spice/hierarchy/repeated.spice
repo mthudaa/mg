@@ -1,0 +1,5 @@
+.include stages.spice
+.subckt repeated A Y VDD VSS
+Xleft A mid VDD VSS pair
+Xright mid Y VDD VSS pair
+.ends repeated

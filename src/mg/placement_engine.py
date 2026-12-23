@@ -25,10 +25,10 @@ its device-width bug fix, so existing scripts keep working.
 
 import math
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from gdsfactory import Component
-from glayout import nmos, pmos, resistor
+from glayout import resistor
 from mg.passives import (
     HRES_MIN_WIDTH,
     poly_resistor,
@@ -96,6 +96,49 @@ def check_isolation_supported(cfg, pdk) -> None:
 class PlacementConfig:
     """Every placement weight and spacing, in one place (§20)."""
 
+    def _row_options(self, kw) -> None:
+        """Rows of the symmetric floorplan (:mod:`mg.row_packing`)."""
+        # False: one row per critical pair and per group of shared devices,
+        # whatever the shape of the result.
+        self.row_packing: bool = kw.get("row_packing", True)
+        # A shape preference applies only when the designer requests it.
+        window = kw.get("row_aspect")
+        if window is not None and not isinstance(window, (list, tuple)):
+            raise ValueError("row_aspect expects [low, high]")
+        self.row_aspect = None if window is None else tuple(window)
+        # An outline already inside row_aspect keeps its rows unless another
+        # candidate scores this fraction lower.
+        self.row_packing_margin: float = kw.get("row_packing_margin", 0.1)
+        self.row_max_candidates: int = kw.get("row_max_candidates", 24)
+        # Weights. Wire length and area are relative to the one-axis rows, so
+        # 1.0 of either means "as before".
+        self.w_row_wirelength: float = kw.get("w_row_wirelength", 1.0)
+        self.w_row_area: float = kw.get("w_row_area", 0.5)
+        self.w_row_aspect: float = kw.get("w_row_aspect", 2.0)
+        self.w_row_axis: float = kw.get("w_row_axis", 0.25)
+        # Set by the pipeline: returns the width (um) of the macro frame on each
+        # side. A function, because drawing the frame takes over a second and
+        # only a floorplan with matched pairs asks for it.
+        self.frame_margin: Optional[Callable[[], float]] = None
+        numbers = (*(self.row_aspect or ()), self.row_packing_margin, self.w_row_wirelength)
+        numbers += (self.w_row_area, self.w_row_aspect, self.w_row_axis)
+        if (
+            not isinstance(self.row_packing, bool)
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 for v in numbers)
+            or not all(math.isfinite(v) for v in numbers)
+            or (self.row_aspect is not None and (
+                len(self.row_aspect) != 2 or not 0 < self.row_aspect[0] < self.row_aspect[1]
+            ))
+            or self.row_packing_margin >= 1
+            or type(self.row_max_candidates) is not int
+            or self.row_max_candidates < 1
+        ):
+            raise ValueError(
+                "row_packing is a boolean, row_aspect is [low, high] with 0 < low < high, "
+                "row_packing_margin is in [0, 1), row_max_candidates is a positive integer "
+                "and the w_row_* weights are not negative"
+            )
+
     def bind_pdk(self, pdk) -> None:
         """Take the per-PDK n-well floor unless the caller set one. Idempotent."""
         if not self._nwell_spacing_explicit:
@@ -106,6 +149,7 @@ class PlacementConfig:
         {
             "channel_x",
             "channel_y",
+            "trim_gate_bus",
             "intra_cluster_gap",
             "nwell_spacing",
             "profile",
@@ -122,8 +166,18 @@ class PlacementConfig:
             "dnwell_devices",
             "allow_active_resistor",
             "with_dummy",
+            "mim_antenna_relief",
+            "mim_via_pitch",
             "with_tie",
             "symmetric_floorplan",
+            "row_packing",
+            "row_aspect",
+            "row_packing_margin",
+            "row_max_candidates",
+            "w_row_wirelength",
+            "w_row_area",
+            "w_row_aspect",
+            "w_row_axis",
             "stage_tiling",
             "stage_tiles_per_row",
             "matched_dummies",
@@ -147,6 +201,9 @@ class PlacementConfig:
         # channels
         self.channel_x: float = kw.get("channel_x", 3.0)  # gap between clusters in a row
         self.channel_y: float = kw.get("channel_y", 6.0)  # gap between rows
+        self.trim_gate_bus = kw.get("trim_gate_bus", "none")
+        if self.trim_gate_bus not in ("none", "west", "east", "both"):
+            raise ValueError("trim_gate_bus must be none, west, east or both")
         self.intra_cluster_gap: float = kw.get("intra_cluster_gap", 1.0)
 
         # ── n-well separation between PFETs ───────────────────────────
@@ -207,6 +264,12 @@ class PlacementConfig:
         # passive one. The layout will not LVS-match; off by default.
         self.allow_active_resistor: bool = kw.get("allow_active_resistor", False)
         self.with_dummy: bool = kw.get("with_dummy", False)
+        self.mim_antenna_relief = kw.get("mim_antenna_relief", False)
+        if not isinstance(self.mim_antenna_relief, bool):
+            raise ValueError("mim_antenna_relief must be boolean")
+        self.mim_via_pitch = kw.get("mim_via_pitch")
+        if self.mim_via_pitch is not None and not self.mim_antenna_relief:
+            raise ValueError("mim_via_pitch requires mim_antenna_relief")
         self.with_tie: bool = kw.get("with_tie", True)
 
         # ── analog symmetry (mg.matching) ────────────────────────────
@@ -217,6 +280,7 @@ class PlacementConfig:
         # A netlist with no such pair, or a run with placement hints, takes
         # the row floorplan exactly as before.
         self.symmetric_floorplan: bool = kw.get("symmetric_floorplan", True)
+        self._row_options(kw)
         # stage_tiling: identical repeated stages (ring-oscillator cells,
         # delay lines, buffer chains) are placed as identical tiles at one
         # uniform pitch, in signal order. Row floorplan only; hints and the
@@ -380,6 +444,16 @@ def unit_width(dev: Device) -> float:
     return drawn_geometry(dev)[0]
 
 
+def _gf180_contacted_channel(pdk, master, width, length, gates):
+    """Compatibility entry for the original GF180 contacted-channel helper."""
+    from mg.glayout_devices import contacted_channel
+
+    try:
+        return contacted_channel(pdk, master, width, length, gates)
+    except ValueError as exc:
+        raise UnsupportedDeviceError(str(exc)) from exc
+
+
 def build_device(pdk, dev: Device, cfg: PlacementConfig, dnwell: Optional[bool] = None):
     """Create the gLayout primitive for one logical device.
 
@@ -396,10 +470,22 @@ def build_device(pdk, dev: Device, cfg: PlacementConfig, dnwell: Optional[bool] 
     length_um = dev.length or default_device_length(pdk)
     dnw = _wants_dnwell(dev, cfg) if dnwell is None else bool(dnwell)
     dummy = bool(cfg.with_dummy or dev.name in (cfg.dummy_devices or ()))
-    if hasattr(pdk, "device"):
+    if hasattr(pdk, "mapped"):
         if dnw:
             raise UnsupportedDeviceError("No deep well available on this adapter")
-        return pdk.device(dev, dummy)
+        if not dev.is_mos:
+            return pdk.passive(dev)
+        if "_hv_" in dev.model.lower():
+            if dummy or nfing != 1 or nmult != 1:
+                raise UnsupportedDeviceError("Use native SG13 routing for high-voltage arrays")
+            return pdk.passive(dev)
+        if dev.model.lower() != pdk.mapped.models[dev.kind[0] + "fet"]:
+            raise UnsupportedDeviceError(f"Unsupported SG13 MOS model {dev.model}")
+        if nmult > 1 and not dummy:
+            total = nfing * nmult
+            nfing = pdk.fold_columns(total, length_um)
+            nmult = total // nfing
+        pdk = pdk.mapped
     if dev.kind == "res" and _passive_family(cfg.profile) == "sky130":
         # Checked before the cache: the key has no body net, so a cached
         # ground-body drawing must not satisfy a resistor on another net.
@@ -425,38 +511,25 @@ def build_device(pdk, dev: Device, cfg: PlacementConfig, dnwell: Optional[bool] 
         dnw,
         dummy,
         cfg.with_tie,
+        cfg.mim_antenna_relief,
+        cfg.mim_via_pitch,
     )
     if key in _DEV_CACHE:
         return _DEV_CACHE[key]
 
-    if dev.kind == "pmos":
-        c = pmos(
+    if dev.is_mos:
+        from mg.glayout_devices import mos
+
+        c = mos(
             pdk,
+            dev.kind,
             width=w,
             length=length_um,
             fingers=nfing,
             multipliers=nmult,
-            with_substrate_tap=False,
             with_tie=cfg.with_tie,
             with_dummy=dummy,
-        )
-    elif dev.kind == "nmos":
-        # A deep n-well needs a PCOMP guard ring around it, tied to the
-        # substrate (GF180 rule DN.3). The internal body tie that makes body
-        # biasing possible sits *inside* the DNW and does not satisfy it —
-        # the ring has to be outside. glayout's substrate tap is exactly that
-        # ring, so it is switched on for DNW devices and left off otherwise,
-        # where it would only cost area (roughly 2.3x on a single device).
-        c = nmos(
-            pdk,
-            width=w,
-            length=length_um,
-            fingers=nfing,
-            multipliers=nmult,
-            with_substrate_tap=dnw,
-            with_dnwell=dnw,
-            with_tie=cfg.with_tie,
-            with_dummy=dummy,
+            dnwell=dnw and dev.kind == "nmos",
         )
     elif dev.kind == "res":
         # A netlist asking for a real passive resistor (ppolyf_u, npolyf_u,
@@ -542,7 +615,13 @@ def build_device(pdk, dev: Device, cfg: PlacementConfig, dnwell: Optional[bool] 
                 f"MIM.8b maximum {A_MIM8B_MAX_AREA:g} um^2; use several "
                 f"capacitors in parallel."
             )
-        c = mim_cap(size=w, stack=stack, length=length_um)
+        c = mim_cap(
+            size=w,
+            stack=stack,
+            length=length_um,
+            antenna_relief=cfg.mim_antenna_relief,
+            via_pitch=cfg.mim_via_pitch,
+        )
     elif dev.kind == "bjt":
         # Vertical BJTs are fixed foundry cells; see mg.fixed_cells.
         profile = cfg.profile
@@ -930,6 +1009,10 @@ def _plan_floorplan(
     the circuit is laid out about a vertical axis instead; see
     :func:`_plan_symmetric`.
     """
+    if (cfg.hints or {}).get("placement_style") == "compact":
+        from mg.compact_placement import pack_cells
+
+        return pack_cells(ctx, sizes, cfg)
     if symmetry and cfg.symmetric_floorplan and not _hints_take_floorplan(cfg.hints):
         return _plan_symmetric(ctx, sizes, cfg, symmetry)
     clusters = _cluster_devices(ctx)
@@ -1150,6 +1233,13 @@ class _SubRow:
     def symmetric(self) -> bool:
         return bool(self.center or self.pairs)
 
+    def copy(self) -> "_SubRow":
+        """Same devices, separate lists: clusters can move without touching the original."""
+        new = _SubRow(self.type_row)
+        for name in ("center", "pairs", "left", "right", "plain"):
+            setattr(new, name, list(getattr(self, name)))
+        return new
+
     def describe(self) -> str:
         left = [d for cl in reversed(self.left) for d in cl]
         left += [p.left for p in reversed(self.pairs)]
@@ -1225,18 +1315,47 @@ def _subrow_x(ctx, sr: "_SubRow", sizes, cfg) -> Dict[str, float]:
     return xs
 
 
-def _layout_subrows(ctx, sizes, cfg, order: List["_SubRow"]) -> Dict[str, Placement]:
-    """Stack the bands (``order`` is top to bottom) and place every device."""
+def _row_x(ctx, row: List["_SubRow"], sizes, cfg) -> Tuple[Dict[str, float], List[float]]:
+    """Slot x of every device in one row, and the axis of each of its bands.
+
+    A single band keeps its axis at x = 0. Several bands stand side by side,
+    each about its own axis, and the row as a whole is centred on x = 0.
+    """
+    runs = [_subrow_x(ctx, sr, sizes, cfg) for sr in row]
+    if len(runs) == 1:
+        return runs[0], [0.0]
+    grid = ctx.rules.manufacturing_grid() if getattr(ctx, "rules", None) else 0.005
+
+    def up(v):  # whole grid steps, so that a pair stays exactly symmetric
+        return math.ceil(v / grid - 1e-6) * grid
+
+    axes, edge, last = [], 0.0, None
+    for xs in runs:
+        first = min(xs, key=xs.get)
+        gap = _gap_between(ctx, last, first, cfg, cfg.channel_x) if last else 0.0
+        axes.append(up(edge + gap - xs[first]))
+        last = max(xs, key=xs.get)
+        edge = axes[-1] + xs[last] + sizes[last][0]
+    shift = up(-edge / 2.0)
+    axes = [round(axis + shift, 6) for axis in axes]
+    return {d: x + axis for xs, axis in zip(runs, axes) for d, x in xs.items()}, axes
+
+
+def _layout_rows(ctx, sizes, cfg, rows: List[List["_SubRow"]]):
+    """Stack the rows (top to bottom); returns the placements and the axis of every pair."""
     placements: Dict[str, Placement] = {}
-    bands = [(sr, _subrow_x(ctx, sr, sizes, cfg)) for sr in order]
-    bands = [(sr, xs) for sr, xs in bands if xs]
+    axes: Dict[str, float] = {}
+    placed = [(row, *_row_x(ctx, row, sizes, cfg)) for row in rows]
+    placed = [(row, xs, row_axes) for row, xs, row_axes in placed if xs]
     y = 0.0
-    for idx in range(len(bands) - 1, -1, -1):
-        _sr, xs = bands[idx]
+    for idx in range(len(placed) - 1, -1, -1):
+        row, xs, row_axes = placed[idx]
         for d, x in xs.items():
             placements[d] = Placement(instance=d, x=x, y=y, orientation="R0", row=idx)
+        for sr, axis in zip(row, row_axes):
+            axes.update({f"{p.left}/{p.right}": axis for p in sr.pairs})
         y += max(sizes[d][1] for d in xs) + cfg.channel_y
-    return placements
+    return placements, axes
 
 
 def _plan_symmetric(
@@ -1257,11 +1376,15 @@ def _plan_symmetric(
     * Everything else keeps its cluster and goes to whichever flank costs
       the least wire.
 
+    These rows are the first candidate of :mod:`mg.row_packing`, which may
+    merge rows of one device type when the outline would be too tall.
+
     Device orientation is left alone on purpose: matched devices keep the
     same orientation, so current flows the same way in both — mirroring one
     of them would trade that for nothing.
     """
     import itertools
+    from mg import row_packing
 
     devs = ctx.devices
     rows: Dict[int, List[_SubRow]] = {}
@@ -1273,7 +1396,7 @@ def _plan_symmetric(
         return [sr for r in sorted(rows) for sr in rows[r]]
 
     def cost() -> float:
-        pl = _layout_subrows(ctx, sizes, cfg, flat())
+        pl, _axes = _layout_rows(ctx, sizes, cfg, [[sr] for sr in flat()])
         return _hpwl_of_order(
             ctx, {d: (p.x + sizes[d][0] / 2.0, p.y + sizes[d][1] / 2.0) for d, p in pl.items()}
         )
@@ -1379,9 +1502,28 @@ def _plan_symmetric(
                         else:
                             seq[i], seq[j] = seq[j], seq[i]
 
-    order = flat()
-    placements = _layout_subrows(ctx, sizes, cfg, order)
-    bands = [sr.describe() for sr in order if _subrow_x(ctx, sr, sizes, cfg)]
+    order = [[sr] for sr in flat() if _subrow_x(ctx, sr, sizes, cfg)]
+    ctx.metrics.pop("row_packing", None)
+    ctx.metrics.pop("symmetry_local_axes", None)
+    if row_packing.enabled(cfg):
+        order = row_packing.choose(ctx, sizes, cfg, plan, order)
+    compensation = None
+    if getattr(cfg, "local_compensation", False) and not cfg.hints and not row_packing.replaced(ctx):
+        compensation = row_packing.local_compensation(ctx, order, plan)
+    placements, axes = _layout_rows(ctx, sizes, cfg, order)
+    if compensation:
+        import dataclasses
+
+        name, orientation = compensation
+        placements[name] = dataclasses.replace(placements[name], orientation=orientation)
+        ctx.metrics["local_compensation"] = dict(resistor=name, orientation=orientation)
+    if row_packing.replaced(ctx):
+        axes.update(row_packing.shared_axes(ctx, plan, axes))
+        ctx.metrics["symmetry_local_axes"] = axes
+        best_cost = _hpwl_of_order(
+            ctx, {d: (p.x + sizes[d][0] / 2.0, p.y + sizes[d][1] / 2.0) for d, p in placements.items()}
+        )
+    bands = [row_packing.describe(row) for row in order]
     for line in bands:
         cfg.log(1, f"  [PLACEMENT] band: {line}")
     cfg.log(2, f"  [PLACEMENT] symmetric floorplan, weighted HPWL={best_cost:.2f}")
@@ -1394,6 +1536,7 @@ def _plan_symmetric(
 # ── placement hints (the agent's hands) ────────────────────────────────
 
 HINT_KEYS = (
+    "placement_style",
     "rows",
     "order",
     "groups",
@@ -1414,13 +1557,23 @@ HINT_KEYS = (
 #: agent has taken the floorplan over, so the automatic symmetric floorplan,
 #: matched arrays and shared islands stay off — exactly as for every hint
 #: file written before the other keys existed.
-FLOORPLAN_HINT_KEYS = ("rows", "order", "groups", "array", "fixed", "wrap", "align", "row_pattern")
+FLOORPLAN_HINT_KEYS = (
+    "rows",
+    "order",
+    "groups",
+    "array",
+    "fixed",
+    "wrap",
+    "align",
+    "row_pattern",
+    "placement_style",
+)
 
 #: Top-level sections reserved for the routing stage; placement accepts them
 #: and passes them through untouched.
 RESERVED_HINT_KEYS = ("nets", "power")
 
-ORIENTATIONS = ("R0", "R180", "MX", "MY")
+ORIENTATIONS = ("R0", "R90", "R180", "R270", "MX", "MY")
 
 #: Sizing and connectivity belong to the netlist; a hint may not restate them.
 SPEC_OVERRIDE_KEYS = frozenset(
@@ -1479,6 +1632,12 @@ def _validate_hints(h: dict) -> Dict[int, int]:
     """
     if not isinstance(h, dict):
         raise HintError("HINT_INVALID", "placement hints must be a JSON object", "")
+    if "placement_style" in h and (
+        h["placement_style"] != "compact" or set(h) - {"placement_style", "nets", "power"}
+    ):
+        raise HintError(
+            "HINT_INVALID", "Compact placement accepts routing and power intent only", "placement_style"
+        )
     for k, v in h.items():
         if k in RESERVED_HINT_KEYS:
             continue
@@ -1530,7 +1689,7 @@ def _validate_new_hint_shapes(h: dict) -> None:
         _need(
             isinstance(orient, dict),
             "HINT_INVALID",
-            "'orient' must be an object {device: R0|R180|MX|MY}",
+            "'orient' must be an object {device: R0|R90|R180|R270|MX|MY}",
             "orient",
         )
         for d, o in orient.items():
@@ -1775,6 +1934,8 @@ def _validate_hint_devices(ctx, h: dict) -> None:
 
     for d in h.get("orient") or {}:
         exist([d], "HINT_INVALID", f"orient.{d}")
+        if h["orient"][d] in ("R90", "R270") and devs[d].kind != "res":
+            raise HintError("HINT_INVALID", f"{d}: {h['orient'][d]} requires a resistor", f"orient.{d}")
 
     sym = h.get("symmetry") or {}
     seen: Dict[str, str] = {}
@@ -2022,11 +2183,13 @@ def _check_orient_supported(ctx, cfg, in_array, in_island) -> None:
         dev = ctx.devices[d]
         if o == "R0":
             continue
+        if dev.kind == "res" and o in ("R90", "R180", "R270") and d not in in_array:
+            continue
         if not dev.is_mos:
             raise HintError(
                 "HINT_ORIENT_UNSUPPORTED",
                 f"{d} is a {dev.kind}; only MOS devices can be mirrored or "
-                f"turned (resistors turn through the optimizer)",
+                f"mirrored. Rotate only a standalone resistor or an entire matched group",
                 ref,
             )
         if d in in_array or d in in_island:
@@ -2336,6 +2499,20 @@ def place(ctx, pdk, cfg: Optional[PlacementConfig] = None) -> Component:
     # Reserve slots using real PDK dimensions before asking the floorplanner
     # for coordinates. Paired isolation frames can enlarge individual slots.
     slots = _device_slots(ctx, pdk, cfg, arrays, in_array, isolation)
+    mos_models = {d.model.lower() for d in ctx.devices.values() if d.is_mos}
+    native_models = {model for model in mos_models if hasattr(pdk, "mapped") and "_hv_" in model}
+    if mos_models - native_models:
+        ctx.metrics["device_generator"] = dict(
+            cell="mg.placement_engine.build_device",
+            provider="gLayout",
+            mos="mg.glayout_devices.mos",
+            matched_row="glayout.primitives.fet.multiplier",
+            mapped_pdk=getattr(pdk, "mapped", pdk).name,
+            sizing="mg.placement_engine.drawn_geometry",
+            padded_slots_um=slots.sizes.copy(),
+        )
+    if native_models:
+        ctx.metrics.setdefault("device_generator", {})["native_mos_models"] = sorted(native_models)
     blocks = _array_slots(ctx, pdk, cfg, arrays, array_dummies, slots)
     frames = _paired_frames(ctx, pdk, cfg, isolation.islands, slots)
     placements = _place_slots(ctx, cfg, symmetry, arrays, isolation.islands, slots.sizes)
@@ -2525,6 +2702,15 @@ def _plan_isolation(ctx, pdk, cfg, symmetry, arrays, in_array):
 
 def _device_slots(ctx, pdk, cfg, arrays, in_array, isolation):
     """Size standalone primitives once, including private well and guard clearance."""
+    if cfg.mim_antenna_relief:
+        caps = [d for d in ctx.devices.values() if d.kind == "cap"]
+        if (
+            getattr(cfg.profile, "name", None) != "gf180mcuD"
+            or not caps
+            or any(d.name in in_array or mim_model_stack(d.model) != "m4m5" for d in caps)
+        ):
+            raise ValueError("Manual Via4 relief requires standalone GF180 M4/M5 MIM capacitors")
+        ctx.metrics["mim_antenna_relief"] = sorted(d.name for d in caps)
     comps: Dict[str, object] = {}
     sizes: Dict[str, Tuple[float, float]] = {}
     pads: Dict[str, float] = {}
@@ -2547,6 +2733,10 @@ def _device_slots(ctx, pdk, cfg, arrays, in_array, isolation):
         bb = c.bbox
         w_dev = float(bb[1][0] - bb[0][0])
         h_dev = float(bb[1][1] - bb[0][1])
+        if (cfg.hints.get("orient") or {}).get(name) in ("R90", "R270"):
+            # Reserve the physical footprint before planning rows, validating
+            # fixed slots and computing the coordinates of adjacent devices.
+            w_dev, h_dev = h_dev, w_dev
         # A deep n-well must stand clear of neighbouring wells (LPW.11 and
         # friends). The device bbox already contains the DNW, so the clearance
         # has to come from the floorplan: reserve it as padding around the slot.
@@ -2586,7 +2776,8 @@ def _array_slots(ctx, pdk, cfg, arrays, array_dummies, slots):
         try:
             grid = arr["score"].grid
             dummies = bool(arr.get("dummies", array_dummies))
-            block = _build_array(pdk, dev, grid[0], dummies)
+            trim = cfg.trim_gate_bus if len(grid) == 1 and arr["origin"] == "diff_pair" else "none"
+            block = _build_array(pdk, dev, grid[0], dummies, trim_gate_bus=trim)
             if len(grid) == 2:
                 from mg.matching.layout import stack_rows
 
@@ -2849,6 +3040,19 @@ def _register_devices(ctx, pdk, cfg, top, placements, slots):
                 max(dev.finger_width if dev.finger_width else (dev.width or 3.0), dev.length or 0.5),
             )
             ctx.add_zone(Zone(kind="mim_keepout", bbox=BoundingBox(*kbox), layers=layers, owner=name))
+        if dev.kind == "cap" and getattr(ctx.profile, "name", "") == "sky130A":
+            # capm.2b_a: unrelated physical M3 must clear the virtual
+            # bottom plate. Both terminals of this PCell leave on M2.
+            capm = tuple(ctx.profile.data["passives"]["layers"]["capm"])
+            plates = ref.get_polygons(by_spec=True).get(capm, ())
+            if not plates:
+                raise ValueError(f"{name}: missing SKY130 MIM plate")
+            for plate in plates:
+                xs, ys = zip(*plate)
+                protected = BoundingBox(min(xs), min(ys), max(xs), max(ys))
+                ctx.add_zone(
+                    Zone(kind="mim_keepout", bbox=protected, layers=["met4"], owner=name, clearance=1.34)
+                )
         ctx.deep_nwell_flags[name] = bool(_wants_dnwell(dev, cfg))
         cfg.log(
             1,
@@ -3150,9 +3354,10 @@ def _plan_arrays(ctx, cfg, symmetry) -> Dict[str, dict]:
     return out
 
 
-def _build_array(pdk, dev: Device, row: List[str], dummies: bool):
-    if hasattr(pdk, "mos_row"):
-        return pdk.mos_row(dev, row, dummies)
+def _build_array(pdk, dev: Device, row: List[str], dummies: bool, *, trim_gate_bus="none"):
+    if hasattr(pdk, "mapped") and dev.model.lower() != pdk.mapped.models[dev.kind[0] + "fet"]:
+        raise UnsupportedDeviceError(f"Unsupported SG13 matched MOS model {dev.model}")
+    pdk = getattr(pdk, "mapped", pdk)
     key = (
         "array",
         getattr(pdk, "name", str(id(pdk))),
@@ -3161,12 +3366,14 @@ def _build_array(pdk, dev: Device, row: List[str], dummies: bool):
         round(unit_width(dev), 6),
         round(dev.length or 0.5, 6),
         bool(dummies),
+        trim_gate_bus,
     )
     if key not in _DEV_CACHE:
         from mg.matching.layout import matched_row
 
         _DEV_CACHE[key] = matched_row(
-            pdk, dev.kind, row, width=unit_width(dev), length=dev.length or 0.5, dummies=dummies
+            pdk, dev.kind, row, width=unit_width(dev), length=dev.length or 0.5,
+            dummies=dummies, trim_gate_bus=trim_gate_bus,
         )
     return _DEV_CACHE[key]
 
@@ -3212,6 +3419,7 @@ def _guard_cell(pdk, mos_kind: str, ew: float, eh: float):
     """A tie ring around an ``ew`` x ``eh`` rectangle, with one well over the
     ring and everything inside it (the matched-row recipe), centred on the
     origin. Ports: ``<N|E|S|W>_top_met_<N|E|S|W>`` from the ring."""
+    pdk = getattr(pdk, "mapped", pdk)
     key = ("guard", getattr(pdk, "name", str(id(pdk))), mos_kind, round(ew, 4), round(eh, 4))
     if key not in _DEV_CACHE:
         from glayout.primitives.guardring import tapring
@@ -3231,7 +3439,9 @@ def _guard_cell(pdk, mos_kind: str, ew: float, eh: float):
         (x0, y0), (x1, y1) = ring.bbox
         x0, y0, x1, y1 = (float(x0) - enc, float(y0) - enc, float(x1) + enc, float(y1) + enc)
         comp.add_polygon([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], layer=pdk.get_glayer(well))
-        _DEV_CACHE[key] = comp.flatten()
+        from mg.glayout_devices import physical_cell
+
+        _DEV_CACHE[key] = physical_cell(pdk, comp.flatten())
     return _DEV_CACHE[key]
 
 
@@ -3381,13 +3591,16 @@ def _report_symmetry(ctx, plan, cfg) -> None:
     """Measure the symmetry the floorplan actually produced.
 
     Read back from the placed bounding boxes, not from the plan: the numbers
-    say what is on the layout, whichever floorplan drew it. Ordinary
-    floorplans use x = 0; free packing declares a moving local axis per pair.
+    say what is on the layout, whichever floorplan drew it. The axis is x = 0
+    unless the floorplan declared one per pair: free packing does, and so do
+    rows with pairs side by side (``symmetry_local_axes``).
     """
     if not plan:
         return
     from mg.matching.scoring import pair_symmetry_error
 
+    axes = ctx.metrics.get("symmetry_local_axes") or {}
+    pair_axes = ctx.metrics.get("optimization_local_axes") or axes
     worst_axis = worst_dy = worst_size = 0.0
     separation = {}
     matching = {}
@@ -3400,7 +3613,7 @@ def _report_symmetry(ctx, plan, cfg) -> None:
         e = pair_symmetry_error(
             (a.xmin, a.ymin, a.xmax, a.ymax),
             (b.xmin, b.ymin, b.xmax, b.ymax),
-            ctx.metrics.get("optimization_local_axes", {}).get(f"{p.left}/{p.right}", 0.0),
+            pair_axes.get(f"{p.left}/{p.right}", 0.0),
         )
         measured += 1
         worst_axis = max(worst_axis, e["axis_offset"])
@@ -3422,7 +3635,7 @@ def _report_symmetry(ctx, plan, cfg) -> None:
     for d in [] if ctx.metrics.get("optimization_free_axes") else plan.on_axis:
         bb = ctx.device_bboxes.get(d)
         if bb:
-            axis_off = max(axis_off, abs((bb.xmin + bb.xmax) / 2.0))
+            axis_off = max(axis_off, abs((bb.xmin + bb.xmax) / 2.0 - axes.get(d, 0.0)))
     ctx.metrics["symmetry_pairs"] = measured
     ctx.metrics["symmetry_on_axis"] = list(plan.on_axis)
     ctx.metrics["symmetry_axis_offset_max_um"] = round(worst_axis, 4)
@@ -3565,13 +3778,40 @@ def place_with_routability(
     """Placement with trial-routing feedback (§29/§30).
 
     Runs a trial route on the current floorplan; if nets cannot be attached,
-    widens the channels and replaces, up to ``max_placement_attempts``.
+    widens the channels and replaces, up to ``max_placement_attempts``. Merged
+    rows (:mod:`mg.row_packing`) that still do not route, or that the frame and
+    its pins do not fit, are given up for the one-axis rows, which start again
+    from the original channels.
     Returns (component, PlacementFeedback).
     """
+    from mg import row_packing
+
+    cfg = cfg or PlacementConfig()
+    channels = cfg.channel_x, cfg.channel_y
+    try:
+        top, feedback = _trial_routes(ctx, pdk, cfg, router_cfg, before_route)
+        if feedback.clean or not row_packing.proposed(ctx):
+            return top, feedback
+        why = "did not route cleanly"
+    except ValueError as exc:  # e.g. a pin finds no slot on the shorter edge
+        if not row_packing.proposed(ctx):
+            raise
+        why = f"stopped with {exc}"
+    record = row_packing.withdrawn(ctx.metrics["row_packing"], why)
+    cfg.log(1, f"  [FEEDBACK] {record['reason']}")
+    cfg.row_packing = False
+    cfg.channel_x, cfg.channel_y = channels
+    ctx.clear_routing()
+    top, feedback = _trial_routes(ctx, pdk, cfg, router_cfg, before_route)
+    ctx.metrics["row_packing"] = record
+    return top, feedback
+
+
+def _trial_routes(ctx, pdk, cfg, router_cfg, before_route):
+    """Place and route on trial, with wider channels after each failure."""
     from mg.design_context import PlacementFeedback
     from mg.router import GridRouter, RouterConfig
 
-    cfg = cfg or PlacementConfig()
     attempt = 0
     feedback = PlacementFeedback()
     top = None

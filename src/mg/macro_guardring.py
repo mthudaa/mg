@@ -207,46 +207,110 @@ def _terminal(ctx, instance, net, points):
         ctx.add_access_point(PinAccessPoint(instance, 'tap', net, layer, x, y, orientation=0, width=width))
 
 
-def _ring_connections(ctx, top, pdk, ring, rcfg):
-    from glayout import via_stack
-    from mg.router import snap_to_grid
+def metal_boxes(rules, component, x, y):
+    """The box of every metal polygon of a cell placed at (x, y), as (layer, box)."""
+    boxes = []
+    for spec, polygons in component.get_polygons(by_spec=True).items():
+        layer = rules.name_of_gds(*spec)
+        if layer in rules.metals:
+            for polygon in polygons:
+                low, high = polygon.min(axis=0) + (x, y), polygon.max(axis=0) + (x, y)
+                boxes.append((layer, BoundingBox(*map(float, (*low, *high)))))
+    return boxes
 
+
+def _too_close(rules, layer, box, obstacle):
+    gap = max(rules.min_spacing(layer), obstacle.clearance)
+    return layer == obstacle.layer and box.inflate(gap - 1e-6).overlaps(obstacle.bbox)
+
+
+def _contact_spots(ctx, x, y, side, reach, rcfg):
+    """Points of a ring contact, on the ring and on the routing grid, best first.
+
+    The middle of the ring side, then the tracks ever farther from it, up to
+    ``reach`` along the side.
+    """
+    from mg.router import grid_params, snap_to_grid
+
+    gx, gy = snap_to_grid(ctx, x, y, rcfg)
+    yield x, y, gx, gy
+    _, pitch = grid_params(ctx, rcfg)
+    for step in range(1, int(reach / pitch) + 1):
+        for shift in (step * pitch, -step * pitch):
+            if side in 'NS' and abs(gx + shift - x) <= reach:
+                yield ctx.rules.snap(gx + shift), y, ctx.rules.snap(gx + shift), gy
+            elif side in 'EW' and abs(gy + shift - y) <= reach:
+                yield x, ctx.rules.snap(gy + shift), gx, ctx.rules.snap(gy + shift)
+
+
+def _ring_connections(ctx, top, pdk, ring, rcfg, reserved=()):
+    """Contact a ring from the access layer in the middle of each side.
+
+    The supply rails and a lone pin of an edge are centred on the same macro,
+    so their metal can stand there. The contact then moves to the nearest track
+    that keeps the spacing to every other net. ``reserved`` is metal that is
+    not drawn yet: the pins. A side without such a track gets no contact.
+    """
+    from glayout import via_stack
+
+    rules = ctx.rules
+    foreign = [o for o in (*ctx.obstacles, *reserved) if o.net != ring['net']]
     owner = 'GUARD_' + ring['role']
     net = ring['net']
     cx, cy = ring['center']
     ew, eh = ring['enclosed']
     half = ring['tap_width'] / 2
     locations = [
-        ('met2', cx, cy + eh / 2 + half),
-        ('met2', cx, cy - eh / 2 - half),
-        ('met1', cx + ew / 2 + half, cy),
-        ('met1', cx - ew / 2 - half, cy),
+        ('N', 'met2', cx, cy + eh / 2 + half),
+        ('S', 'met2', cx, cy - eh / 2 - half),
+        ('E', 'met1', cx + ew / 2 + half, cy),
+        ('W', 'met1', cx - ew / 2 - half, cy),
     ]
     aps = []
     if hasattr(pdk, "tapring"):
-        locations = [("met1", x, y) for _, x, y in locations]
-    for i, (layer, x, y) in enumerate(locations):
-        x, y = ctx.rules.snap(x), ctx.rules.snap(y)
-        gx, gy = snap_to_grid(ctx, x, y, rcfg)
+        locations = [(side, "met1", x, y) for side, _, x, y in locations]
+    for side, layer, mx, my in locations:
         stack = (
             pdk.via_component(layer, rcfg.access_layer)
             if hasattr(pdk, "via_component")
             else via_stack(pdk, layer, rcfg.access_layer, centered=True)
         )
-        ref = top.add_ref(stack)
-        ref.move((gx, gy))
-        _metal_obstacles(ctx, ref, pdk, owner, net)
-        width = max(ctx.rules.via_footprint(layer, rcfg.access_layer), ctx.rules.min_width(layer))
+        width = max(rules.via_footprint(layer, rcfg.access_layer), rules.min_width(layer))
         # Fill the tiny grid-alignment rectangle. An L-shaped stub can leave
         # a sub-spacing notch alongside the continuous ring even though both
         # pieces are the same net (observed GF180 M1.2a at 0.03um). This pad
         # occupies only the reserved perimeter channel, not the circuit core.
         h = width / 2
-        box = BoundingBox(min(x, gx) - h, min(y, gy) - h, max(x, gx) + h, max(y, gy) + h)
+        reach = (ew if side in 'NS' else eh) / 2 - h
+        for x, y, gx, gy in _contact_spots(ctx, rules.snap(mx), rules.snap(my), side, reach, rcfg):
+            box = BoundingBox(min(x, gx) - h, min(y, gy) - h, max(x, gx) + h, max(y, gy) + h)
+            metal = [(layer, box), *metal_boxes(rules, stack, gx, gy)]
+            if not any(_too_close(rules, name, pad, o) for name, pad in metal for o in foreign):
+                break
+        else:
+            continue
+        ref = top.add_ref(stack)
+        ref.move((gx, gy))
+        _metal_obstacles(ctx, ref, pdk, owner, net)
         _rect(top, box, pdk.get_glayer(layer))
         ctx.add_obstacle(Obstacle(layer, box, owner=owner, kind='guardring_drop', net=net))
         aps.append((rcfg.access_layer, gx, gy, width))
+    if not aps:
+        raise ValueError(f'{owner}: metal of other nets leaves no room for a contact on any side')
     _terminal(ctx, owner, net, aps)
+
+
+def _tap_midpoint(rules, lo, hi):
+    """Round a midpoint tie consistently under whole-grid translations.
+
+    A slot offset by one output tick changes which neighbour is even.
+    Resolve the tie towards the higher coordinate in manufacturing ticks
+    so a translated isolated cell keeps the same tap location locally.
+    """
+    grid = rules.manufacturing_grid()
+    step = round(rules.snap_grid() / grid)
+    total = round(lo / grid) + round(hi / grid)
+    return round(((total + step) // (2 * step)) * step * grid, 6)
 
 
 def _device_dnwell_connections(ctx, top, pdk, config, rcfg):
@@ -353,8 +417,8 @@ def _device_dnwell_connections(ctx, top, pdk, config, rcfg):
         nw = _rule(pdk, 'nwell', key='min_width') + 2 * ctx.rules.manufacturing_grid()
         wellw = max(nw, aw + 2 * enc)
         wellh = max(nw, ah + 2 * enc)
-        x = ctx.rules.snap((pw.xmax + dnw.xmax) / 2)
-        y = ctx.rules.snap(pw.center[1])
+        x = _tap_midpoint(ctx.rules, pw.xmax, dnw.xmax)
+        y = _tap_midpoint(ctx.rules, pw.ymin, pw.ymax)
         well = BoundingBox(x - wellw / 2, y - wellh / 2, x + wellw / 2, y + wellh / 2)
         if not dnw.inflate(-0.5).contains_box(well) or pw.overlaps(well):
             raise ValueError(f'{name}: native DNW cannot accommodate a legal VDD Nwell tap')
@@ -422,8 +486,11 @@ def _device_dnwell_connections(ctx, top, pdk, config, rcfg):
     return coverage
 
 
-def add_macro_guardrings(ctx, top, pdk, config, router_config) -> dict[str, Any]:
+def add_macro_guardrings(ctx, top, pdk, config, router_config, reserved=()) -> dict[str, Any]:
     """Draw/register perimeter rings and device isolation contacts before routing.
+
+    ``reserved`` lists obstacles that will be drawn later, such as the pins:
+    ring contacts keep clear of them.
 
     DRC/LVS remain required; this function reports geometry and net ownership,
     never a sign-off verdict. The caller must retain the returned coverage.
@@ -438,7 +505,7 @@ def add_macro_guardrings(ctx, top, pdk, config, router_config) -> dict[str, Any]
         ref = top.add_ref(ring['component'])
         ref.move(ring['center'])
         records = _metal_obstacles(ctx, ref, pdk, 'GUARD_' + ring['role'], ring['net'])
-        _ring_connections(ctx, top, pdk, ring, router_config)
+        _ring_connections(ctx, top, pdk, ring, router_config, reserved)
         rings.append(
             {
                 'role': ring['role'],

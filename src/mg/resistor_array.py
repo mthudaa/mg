@@ -9,8 +9,7 @@ def pattern(n, units):
     """Each row is mirrored. Each class visits every column pair equally."""
     if n < 2 or units <= 0 or units % (2 * n):
         raise ValueError(
-            "Series matching needs at least two segments, each with a multiple "
-            "of twice the segment count"
+            "Series matching needs at least two segments, each with a multiple of twice the segment count"
         )
     rows = []
     for r in range(units // 2):
@@ -178,7 +177,7 @@ def draw(a, plan, profile, folder, vss, *, index=0, standalone=False):
         pitch = max(pitch, 3200)
     step = (max(box.height() + spacing, high[2] - low[2] + (2900 if body else 1900)) + 19) // 20 * 20
     if replacement:
-        step = max(step, high[2] - low[2] + 3400)
+        step = max(step, high[2] - low[2] + (4200 if body else 3400))
     margin = a.t.resistor_guard_nm + 850
     origin = margin + n * 1000
     if replacement:
@@ -256,12 +255,17 @@ def draw(a, plan, profile, folder, vss, *, index=0, standalone=False):
         for c, side in ((0, ring.left), (2 * n + 1, ring.right)):
             x, y1, y2, _, _ = ends[r, c]
             for y in (y1, y2):
-                _horizontal(a, vss, 1, x, side, y)
+                for px in (x, side):
+                    a.join(vss, 1, px, y, single=True)
+                a.wire(vss, 2, x, y, side)
         if body:
             y = next(
                 pt[4] for pt in a.terminals if pt[0].endswith(".BN") and a.devices[pt[0][:-3]]["row"] == r
             )
-            _horizontal(a, vss, 1, ring.left, ring.right, y, 120)
+            body_x = {pt[3] for pt in a.terminals if pt[0].endswith(".BN") and pt[4] == y}
+            for px in sorted({ring.left, *body_x, ring.right}):
+                a.join(vss, 1, px, y, single=True)
+            a.wire(vss, 2, ring.left, y, ring.right)
         if replacement or r == rows - 1:
             continue
         for c in range(1, 2 * n + 1):
@@ -294,7 +298,7 @@ def draw(a, plan, profile, folder, vss, *, index=0, standalone=False):
         from mg.resistor_matching import crossovers, fanout
 
         crossovers(a, ends, n, head)
-        access, height = fanout(a, ends, ring, head, n, vss, standalone)
+        access, height = fanout(a, ends, ring, head, n, vss, standalone, plan.get("external"))
     else:
         access = _string_access(a, ends, ring, head, n, vss, standalone, rows, body, taps)
         height = ring.top + 1950

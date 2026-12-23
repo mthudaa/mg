@@ -39,7 +39,8 @@ def generate(args, ctx):
         r.artifacts["config"] = runio.rel(case["config"])
         r.metrics["rtl_sha256"] = case["rtl_sha256"]
         return r.set("NOT RUN", "RTL snapshot and LibreLane configuration prepared")
-    available, reason = _local_container_image(os.environ.get("MG_LIBRELANE_IMAGE_ID") or LIBRELANE_IMAGE)
+    image = os.environ.get("MG_LIBRELANE_IMAGE_ID") or LIBRELANE_IMAGE
+    available, reason = _local_container_image(image, PDK)
     if not available:
         return r.set("NOT AVAILABLE", reason)
     ctx.stage("librelane")

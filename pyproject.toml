@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mg"
-version = "0.4.0"
+version = "0.5.0"
 description = "Microelectronic Block Generator — SPICE to GDSII analog layout engine (gLayout + gdsfactory, GF180MCU)"
 readme = "README.md"
 # Upper bound matches what setup_env.sh will install into and what the

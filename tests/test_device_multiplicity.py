@@ -69,13 +69,18 @@ class TestDeviceMultiplicity(unittest.TestCase):
                 self.assertGreater(c.xmax - c.xmin, 0)
 
 
-class TestWideDevice(unittest.TestCase):
+class TestBiasCtatXM1(unittest.TestCase):
+    NETLIST = os.path.join(os.path.dirname(__file__), "..", "projects",
+                           "tt2_analog", "netlists", "leaves", "bias_ctat.spice")
+
     def test_parsed_xm1_builds_as_240um(self):
+        if not os.path.exists(self.NETLIST):
+            self.skipTest("bias_ctat.spice not present")
         from glayout import gf180
         from mg.spice_parser import parse_netlist_with_pdk, build_design_context
         from mg.placement_engine import (build_device, drawn_geometry,
                                           PlacementConfig)
-        text = ".subckt wide D G S B\nXM1 D G S B nfet_03v3 W=8u L=0.28u nf=1 m=30\n.ends wide\n"
+        text = open(self.NETLIST).read().replace("{PDK_LIB}", "x")
         ctx = build_design_context(parse_netlist_with_pdk(text, mode="analog"), None)
         dev = ctx.devices["XM1"]
         fw, fingers, mult = drawn_geometry(dev)

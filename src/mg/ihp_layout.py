@@ -8,7 +8,7 @@ from pathlib import Path
 import klayout.db as db
 
 from mg.ihp_placement import floorplan
-from mg.ihp_tracks import plan_tracks
+from mg.ihp_tracks import direct_columns, plan_tracks
 from mg.ihp_cells import MOS
 from mg.macro import validate_identifier
 from mg.netlist_check import validate_layout_netlist
@@ -122,15 +122,28 @@ def _route_ends(routes, terminals, guards, power, via_centers, return_bus):
     if return_bus:
         loops.append((return_bus["net"], db.Box(*return_bus["bounds_nm"])))
     dangling = []
+    nearby = defaultdict(list)
+    for level, centers in via_centers.items():
+        for p in centers:
+            nearby[level, p.x // 1000, p.y // 1000].append(p)
+
+    def hits_via(layer, pt):
+        return any(
+            max(abs(p.x - pt.x), abs(p.y - pt.y)) <= 330
+            for k in (layer, layer - 1)
+            for x in range((pt.x - 330) // 1000, (pt.x + 330) // 1000 + 1)
+            for y in range((pt.y - 330) // 1000, (pt.y + 330) // 1000 + 1)
+            for p in nearby.get((k, x, y), ())
+        )
+
     for (net, layer), segments in runs.items():
-        cuts = via_centers.get(layer, []) + via_centers.get(layer - 1, [])
         for segment in segments:
             for pt in (segment.p1, segment.p2):
                 if any(other is not segment and other.contains(pt) for other in segments):
                     continue
                 if any(x == pt.x and y == pt.y for x, y in contacts[net, layer]):
                     continue
-                if any(max(abs(p.x - pt.x), abs(p.y - pt.y)) <= 330 for p in cuts):
+                if hits_via(layer, pt):
                     continue
                 if layer == 1 and any(
                     n == net and box.enlarged(270).contains(pt) and not box.enlarged(-270).contains(pt)
@@ -141,6 +154,61 @@ def _route_ends(routes, terminals, guards, power, via_centers, return_bus):
                     continue
                 dangling.append(dict(net=net, layer=layer, xy_nm=[pt.x, pt.y]))
     return dangling
+
+
+def _check_slot_sides(channels, devices, errors):
+    """Compare routed channel positions against the actual active extents."""
+    if not any("slot_side" in channel for channel in channels):
+        return
+    bounds = {}
+    for device in (devices or {}).values():
+        kind = device.get("kind")
+        if kind not in ("pmos", "nmos"):
+            continue
+        key = device["row"], kind
+        low, high = bounds.get(key, (float("inf"), -float("inf")))
+        bounds[key] = (
+            min(low, round(device["y"] * 1000)),
+            max(high, round((device["y"] + device["h"]) * 1000)),
+        )
+    active = sorted(row for row, _ in bounds)
+    for channel in channels:
+        if "slot_side" not in channel:
+            continue
+        row, kind = channel["row"], channel["polarity"]
+        policy = channel["slot_side"]
+        default = "above" if kind == "nmos" else "below"
+        first = row - int(channel.get("edge") == "top")
+        last = row + int(channel.get("edge") == "bottom")
+        dual = bool(active and active[0] < first and last < active[-1])
+        if channel.get("centroid_perimeter"):
+            # Only a complete standalone array can expose both outside
+            # edges. Never waive the side checks of a mixed MOS stack.
+            edges = [c.get("edge") for c in channels]
+            if (
+                edges not in (["split"], ["bottom", "top"])
+                or active != [c["row"] for c in channels]
+                or not all(c.get("centroid_perimeter") and (c["row"], kind) in bounds for c in channels)
+            ):
+                errors.append(f"Invalid standalone centroid on row {row}")
+                continue
+            default = {"bottom": "below", "top": "above", "split": "both"}[channel["edge"]]
+            dual = default == "both"
+        if (row, kind) not in bounds or policy != ("both" if dual else default):
+            errors.append(f"Invalid {kind} slot orientation on row {row}")
+            continue
+        bottom, top = bounds[row, kind]
+        for net, y in channel["tracks_nm"].items():
+            side = channel.get("track_sides", {}).get(net, policy)
+            above = side == "above"
+            if (
+                side not in ("above", "below")
+                or (not dual and side != default)
+                or (first != last and above != (row == last))
+                or (above and y - 230 < top)
+                or (not above and y + 230 > bottom)
+            ):
+                errors.append(f"{net} interconnect on wrong side of {kind} row {row}")
 
 
 def _check_direct_feeds(power, channels, terminals, devices, islands, via_centers, errors):
@@ -173,6 +241,32 @@ def _check_direct_feeds(power, channels, terminals, devices, islands, via_center
                     errors.append(f"Insufficient Via{level} cuts for {name} at {x},{y}")
 
 
+def _island_index(polygons, pitch=8000):
+    """Index resistor contacts by tile. Keep long rails in a separate list.
+
+    Return candidate indices in the original order. The caller still tests
+    membership against exact polygons, including holes and boundary points.
+    """
+    buckets = defaultdict(list)
+    long_runs = []
+    for i, polygon in enumerate(polygons):
+        box = polygon.bbox()
+        left, right = box.left // pitch, box.right // pitch
+        bottom, top = box.bottom // pitch, box.top // pitch
+        if (right - left + 1) * (top - bottom + 1) > 64:
+            long_runs.append(i)
+            continue
+        for x in range(left, right + 1):
+            for y in range(bottom, top + 1):
+                buckets[x, y].append(i)
+
+    def candidates(point):
+        local = buckets.get((point.x // pitch, point.y // pitch), ())
+        return sorted([*local, *long_runs]) if long_runs else local
+
+    return candidates
+
+
 def verify_routes(
     path,
     terminals,
@@ -186,6 +280,7 @@ def verify_routes(
     routes=(),
     return_bus=None,
     isolation=None,
+    bridge_plan=None,
 ):
     """Read back metal islands, union through actual cuts, compare net partitions."""
     layout = db.Layout()
@@ -200,9 +295,13 @@ def verify_routes(
             key = parent[key]
         return key
 
+    spatial = {}
+
     def locate(layer, point):
-        for i, poly in enumerate(islands[layer]):
-            if poly.inside(point):
+        if layer not in spatial:
+            spatial[layer] = _island_index(islands[layer])
+        for i in spatial[layer](point):
+            if islands[layer][i].inside(point):
                 return find((layer, i))
         return None
 
@@ -286,6 +385,15 @@ def verify_routes(
             if not any(all(region.inside(pt) for pt in points) for region in active.each()):
                 errors.append("Disconnected active region for " + str(pair["members"]))
     power = _check_supply_edges(islands, find, roots, devices, rails or {}, errors)
+    _check_slot_sides(channels, devices, errors)
+    bridge_check = None
+    if bridge_plan and tech:
+        from mg.bridge_audit import audit_bridges
+
+        try:
+            bridge_check = audit_bridges(bridge_plan, guards or (), routes, tech, cell)
+        except ValueError as exc:
+            errors.append(str(exc))
     _check_direct_feeds(power, channels, terminals, devices, islands, via_centers, errors)
     floating = []
     if routes:
@@ -299,6 +407,7 @@ def verify_routes(
         _check_guard_gaps(power, guards, islands, errors)
     if isolation and isolation.get("effective") == "body_domains":
         from mg.body_domains import verify
+
         errors.extend(verify(layout, cell, tech, isolation, guards or (), devices))
     elif isolation and isolation.get("contains_dnwell"):
         from mg.hybrid_isolation import verify_masks
@@ -312,7 +421,7 @@ def verify_routes(
                 guards or (),
                 devices=devices,
                 terminals=terminals,
-                rail_edge=not channels,
+                rail_edge=not any("level" in ch for ch in channels),
             )
         )
     dangling = _route_ends(routes, terminals, guards or (), power, via_centers, return_bus)
@@ -320,6 +429,7 @@ def verify_routes(
         errors.append(f"Free {item['net']} wire end on M{item['layer']} at {item['xy_nm']}")
     return dict(
         power_rails=power,
+        bridge_check=bridge_check,
         dangling_ends=dangling,
         floating_metal=floating,
         clean=bool(terminals) and not (opens or shorts or missing or errors),
@@ -559,19 +669,32 @@ def compile_layout(
         )
     if not set(ports) <= roles.keys():
         raise ValueError("every IHP port must connect to a device terminal")
-    # Multi-row layouts reserve vertical Metal4 spines outside every PCell.
+    # Reserve peripheral columns only for fanout or obstructed links.
+    sites = defaultdict(list)
+    for tile in tiles:
+        for _, _, net, _, _, _, escape in _bindings(tile):
+            sites[names[net]].append(escape)
     occurrences = defaultdict(list)
     for i, (band, _) in enumerate(bands):
         for net in {net for t in band for d, _ in t.units for net in d["nodes"]}:
             occurrences[names[net]].append(i)
     right = max(t.bounds.right for t in tiles)
-    trunks = {
-        n: right + 1200 + j * 800
-        for j, n in enumerate(sorted(n for n, v in occurrences.items() if len(v) > 1))
-    }
-    width = max(15740, max(trunks.values(), default=right) + 3900)
-    pins = {}
+    trunks = {n for n, v in occurrences.items() if len(v) > 1}
+    blocked = [(shape.bbox().left, shape.bbox().right) for shape in cell.shapes(layout.layer(50, 0)).each()]
+    links = direct_columns(sites, trunks, uses, blocked)
+    peripheral = sorted(trunks - links.keys())
+    from mg.vertical_tracks import pack_columns
+
     compact = hints.get("routing_style", "compact") == "compact"
+    windows = {
+        n: (occurrences[n][0], occurrences[n][-1]) for n in peripheral if compact and n.upper() not in uses
+    }
+    # Separate bands already include via and M4 end clearance.
+    owners = pack_columns(peripheral, windows, 1)
+    slots = {n: j for j, n in enumerate(dict.fromkeys(owners.values()))}
+    trunks = {**links, **{n: right + 1200 + slots[owners[n]] * 800 for n in peripheral}}
+    width = max(15740, max([right, *trunks.values()]) + 3900)
+    pins = {}
     lengths = {"Metal2": 0, "Metal3": 0, "Metal4": 0}
     routing = []
     lanes_used = 0
@@ -647,7 +770,9 @@ def compile_layout(
         nets=len(roles),
         rows=len(bands),
         shared_diffusions=len(shared),
-        vertical_trunks=len(trunks),
+        vertical_trunks=len(peripheral),
+        vertical_columns=len(slots),
+        direct_links_nm=links,
         common_centroids=sum(m["common_centroid"] for m in matching),
     )
     snap = dict(
@@ -721,6 +846,7 @@ def finish(layout, cell, folder, gds_path, write_views, plan_only, pins, snap, *
         routes=snap["routing"] if metrics.get("placement_style") == "hybrid" else (),
         return_bus=snap.get("return_bus"),
         isolation=metrics.get("isolation"),
+        bridge_plan=metrics.get("floorplan"),
     )
     if tech and any(g.get("role") in ("series_resistor", "matched_resistor") for g in snap["matching"]):
         from mg.centroid import series_readback

@@ -1,0 +1,8 @@
+.subckt bank A B Y Z VDD VSS
+XM1 Y A VSS VSS sg13_lv_nmos W=1u L=0.13u
+XM2 Y A VDD VDD sg13_lv_pmos W=2u L=0.13u
+XM3 Y A VSS VSS sg13_lv_nmos W=2u L=0.13u
+XM4 Z B VSS VSS sg13_lv_nmos W=1u L=0.13u
+XM5 Z B VDD VDD sg13_lv_pmos W=2u L=0.13u
+XM6 Z B VSS VSS sg13_lv_nmos W=2u L=0.13u
+.ends bank

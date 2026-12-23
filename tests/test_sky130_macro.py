@@ -72,11 +72,11 @@ def test_deep_nwell_macro_ring_is_refused_on_sky130():
                          macro_config={**RING, "guardring": "dnwell"})
 
 
-def test_default_macro_ring_mode_is_dnwell_so_it_is_refused_not_downgraded():
+def test_explicit_dnwell_is_refused_with_supplies():
     from mg.pipeline import spice_to_gds_ctx
     with pytest.raises(ValueError, match=r"(?s)dnwell.*gf180mcuD"):
         spice_to_gds_ctx(NETLIST, pdk="sky130A", verbosity=0,
-                         macro_config={"enabled": True,
+                         macro_config={"enabled": True, "guardring": "dnwell",
                                        "supplies": RING["supplies"]})
 
 

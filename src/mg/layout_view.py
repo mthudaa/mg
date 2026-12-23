@@ -127,6 +127,8 @@ def snapshot(ctx, result: Dict[str, Any] = None) -> Dict[str, Any]:
     pairs = [k.split("/", 1) for k in (ctx.metrics.get("symmetry_pair_gap_um") or {})]
     if pairs or ctx.metrics.get("symmetry_on_axis"):
         snap["symmetry"] = {"pairs": pairs, "on_axis": list(ctx.metrics.get("symmetry_on_axis") or [])}
+        if ctx.metrics.get("symmetry_local_axes"):  # pairs side by side: relative x of each axis
+            snap["symmetry"]["axes"] = dict(ctx.metrics["symmetry_local_axes"])
     if ctx.metrics.get("guard_rings"):
         snap["guards"] = [dict(g) for g in ctx.metrics["guard_rings"]]
     try:

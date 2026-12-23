@@ -83,6 +83,7 @@ def edit_slots(model, previous, edits):
 
 
 def apply_edit(ctx, cfg, model, placements):
+    from mg import row_packing
     from mg.placement_engine import HintError
 
     # Fingerprint the physical and electrical baseline, never trust groups,
@@ -103,7 +104,7 @@ def apply_edit(ctx, cfg, model, placements):
     saved = cfg.hints.get("interactive")
     if "interactive" in cfg.hints and (
         not isinstance(saved, dict)
-        or set(saved) != {"schema", "baseline", "offsets", "locked"}
+        or set(saved) - {"row_packing"} != {"schema", "baseline", "offsets", "locked"}
         or schema_id(saved.get("schema")) != "mg.placement/1"
         or saved.get("baseline") != digest
     ):
@@ -120,6 +121,9 @@ def apply_edit(ctx, cfg, model, placements):
         "locked": locked,
         "offsets": offsets,
     }
+    if row_packing.replaced(ctx):
+        # The offsets start from these rows, so a replay must build them again.
+        ctx.metrics["interactive"]["row_packing"] = row_packing.merges(ctx)
     return {n: replace(p, x=plan[n]["x"], y=plan[n]["y"]) for n, p in placements.items()}
 
 

@@ -5,7 +5,6 @@ input schemas. Shared helpers live here."""
 from __future__ import annotations
 
 import json
-import os
 import re
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -115,10 +114,6 @@ def ensure_pdk(profile, result, pdk_path=None) -> bool:
     result.set("NOT AVAILABLE", f"PDK {profile.name} is not installed at {path}")
     result.issue("PDK_MISSING", f"{profile.name} not found at {path}", hint=profile.install_hint)
     return False
-
-
-def env_note() -> Dict[str, str]:
-    return {k: os.environ.get(k, "") for k in ("PDK", "PDK_ROOT")}
 
 
 # ── experiment.json bookkeeping ───────────────────────────────────────

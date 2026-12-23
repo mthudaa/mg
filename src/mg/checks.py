@@ -17,6 +17,7 @@ import re
 import tempfile
 import signal
 import time
+from functools import partial
 
 from mg import config as _config
 from mg.config import ToolError
@@ -590,13 +591,11 @@ def fix_port_order(extracted_path, correct_order, out_path=None, cell=None):
     return out
 
 
-# ── PEX: subcircuit passive geometry ──────────────────────────────────
+# ── PEX: units ──────────────────────────────────
 
-_SCALE_RE = re.compile(
-    r"^\s*\.option[s]?\s+.*\bscale\s*=\s*([0-9.eE+-]+[a-zA-Z]*)", re.IGNORECASE | re.MULTILINE
-)
-_PASSIVE_GEOM_RE = re.compile(r"\b(r_width|r_length|c_width|c_length)=([0-9.eE+-]+)(?=\s|$)", re.IGNORECASE)
-_DIODE_GEOM_RE = re.compile(r"\b(area|pj|perim)=([0-9.eE+-]+)(?=\s|$)", re.IGNORECASE)
+_OPTION_RE = re.compile(r"^\.opt(?:ions?)?(?=\s|$)", re.IGNORECASE)
+_SCALE_RE = re.compile(r"(?:^|[\s,])scale\s*=", re.IGNORECASE)
+_OPTION_TEXT = re.compile(r"""'[^']*'|"[^"]*"|(?:\$|;|//).*""")
 _SPICE_VALUE_RE = re.compile(r"([0-9.]+(?:[eE][+-]?[0-9]+)?)(meg|[fpnumkg])?", re.IGNORECASE)
 _SI_SUFFIX = {"f": 1e-15, "p": 1e-12, "n": 1e-9, "u": 1e-6, "m": 1e-3, "k": 1e3, "meg": 1e6, "g": 1e9}
 
@@ -609,54 +608,21 @@ def _spice_value(text):
     return float(m.group(1)) * _SI_SUFFIX.get((m.group(2) or "").lower(), 1.0)
 
 
-def rescale_subckt_passives(text):
-    """Put Magic's scaled passive geometry back into real units.
-
-    Magic writes ``.option scale=5n`` and gives every device its geometry in
-    those units. ngspice applies ``scale`` to MOSFET instance geometry, but
-    NOT to parameters handed to a subcircuit — and gf180's ``ppolyf_u*`` and
-    MIM models are subcircuits taking ``r_width``/``r_length`` (or
-    ``c_width``/``c_length``). A resistor extracted as ``r_width=200
-    r_length=5000`` was therefore simulated as 200 m by 5000 m: the sheet
-    ratio survives, but the width correction (``r_dw``), and with it R,
-    are wrong, and the post-layout result is not the layout. Here those
-    values are multiplied by the scale and written in um. Unitless values
-    only; a value that already carries a unit is left alone.
-
-    Returns ``(text, number_of_lines_changed)``.
-    """
-    m = _SCALE_RE.search(text)
-    if not m:
-        return text, 0
-    try:
-        scale = _spice_value(m.group(1))
-    except ValueError:
-        return text, 0
-    out, n = [], 0
-    for line in text.splitlines(keepends=True):
-        if line[:1] in ("D", "d") and _DIODE_GEOM_RE.search(line):
-            # ngspice applies ``scale`` to MOSFET geometry only: a diode
-            # extracted as ``area=409600 pj=2560`` (scale units) would be
-            # simulated as 409600 m^2. Area scales by scale^2, perimeter by
-            # scale; written in SI so the value no longer depends on scale.
-            def _dio(g):
-                k = g.group(1).lower()
-                f = scale * scale if k == "area" else scale
-                return f"{g.group(1)}={float(g.group(2)) * f:.6g}"
-
-            new = _DIODE_GEOM_RE.sub(_dio, line)
-            if new != line:
-                n += 1
-                line = new
-        elif line[:1] in ("X", "x") and _PASSIVE_GEOM_RE.search(line):
-            new = _PASSIVE_GEOM_RE.sub(
-                lambda g: f"{g.group(1)}={float(g.group(2)) * scale / 1e-6:.6g}u", line
-            )
-            if new != line:
-                n += 1
-                line = new
-        out.append(line)
-    return "".join(out), n
+def has_scale_option(text):
+    """Check complete option cards, ignoring quoted values and SPICE comments."""
+    card = []
+    for raw in text.splitlines():
+        line = raw.lstrip()
+        if not line or line.startswith(("*", "$", ";", "//")):
+            continue
+        if line.startswith("+"):
+            if card:
+                card.append(_OPTION_TEXT.sub(" ", line[1:]))
+            continue
+        if card and _SCALE_RE.search(" ".join(card)):
+            return True
+        card = [_OPTION_TEXT.sub(" ", line)] if _OPTION_RE.match(line) else []
+    return bool(card and _SCALE_RE.search(" ".join(card)))
 
 
 # ── MOSFET Drain-Source permute ───────────────────────────────────────
@@ -1030,7 +996,7 @@ def _drc_via_engine(gds_path, cell_name, engine, workdir, timeout):
 
 
 def run_drc(gds_path, cell_name=None, engine="magic", workdir=None, clean=False, timeout=600):
-    """Run Design Rule Check via iic-drc.sh.
+    """Run DRC and require stock evidence for local resistor rule changes.
 
     Args:
         gds_path: Path to GDS file.
@@ -1045,8 +1011,6 @@ def run_drc(gds_path, cell_name=None, engine="magic", workdir=None, clean=False,
                log: str, summary: str}  — summary is a 1-line AI-readable
                string like "DRC: CLEAN" or "DRC: 12 ERRORS".
     """
-    _check_env()
-    _check_script(IIC_DRC)
     gds_path = os.path.abspath(gds_path)
     if not os.path.isfile(gds_path):
         raise FileNotFoundError(f"GDS not found: {gds_path}")
@@ -1055,27 +1019,30 @@ def run_drc(gds_path, cell_name=None, engine="magic", workdir=None, clean=False,
     cell = cell_name or os.path.splitext(os.path.basename(gds_path))[0]
 
     if engine in ("klayout", "both"):
-        # Delegate to mg.drc, which is the real KLayout implementation.
-        #
-        # This used to shell out to iic-drc.sh with -k/-b, and every part of
-        # that path was broken:
-        #   * the script finds KLayout with `command -v klayout`, ignoring
-        #     $MG_KLAYOUT -- and the project pins KLayout by absolute path
-        #     precisely because distributions ship no `klayout` package;
-        #   * it reads the deck from libs.tech/klayout/drc/<pdk>_mr.drc,
-        #     which this PDK does not contain (the deck is under
-        #     libs.tech/klayout/tech/drc/gf180mcu.drc);
-        #   * it writes <cell>.klayout.drc.{feol,beol,density}.xml, while
-        #     this function only ever looked for <stem>.magic.drc.rpt, so a
-        #     KLayout report was never read even when one existed;
-        #   * with no report parsed, the verdict fell through to a log
-        #     substring test for "No DRC errors"/"CONGRATULATIONS" -- Magic's
-        #     phrases. On engine="both" a Magic-clean run could therefore
-        #     report DRC: CLEAN while KLayout had failed or found violations.
-        # mg.drc.KLayoutDRC does it correctly: it honours the resolved
-        # binary, uses the shipped deck, and reads the .lyrdb it produces.
+        # Only mg.drc parses KLayout's .lyrdb and honours MG_KLAYOUT.
         return _drc_via_engine(gds_path, cell, engine, workdir, timeout)
 
+    result = _run_drc(gds_path, cell, engine, workdir, clean, timeout)
+    compat = result.get("compatibility") or {}
+    if engine != "magic" or not compat.get("patch", "").endswith("poly-resistor-length"):
+        return result
+    directory = os.path.join(os.path.abspath(workdir or "."), "magic-installed")
+    os.makedirs(directory, exist_ok=True)
+    stock = _run_drc(gds_path, cell, engine, directory, False, timeout, installed=True)
+    keys = ("status", "clean", "error_count", "summary", "rules_violated", "report_path", "log_path", "inputs")
+    controls = {
+        name: {k: run.get(k) for k in keys}
+        for name, run in (("installed", stock), ("compatibility", result))
+    }
+    # Use the failing report as the primary evidence. Never mask a stock violation.
+    primary = stock if not stock.get("clean") else result
+    return dict(primary, magic_decks=controls, compatibility=compat,
+                primary_deck="installed" if primary is stock else "compatibility")
+
+
+def _run_drc(gds_path, cell, engine, workdir, clean, timeout, *, installed=False):
+    _check_env()
+    _check_script(IIC_DRC)
     # iic-drc.sh derives the cell from the GDS file stem: run it on a copy
     # named after the requested cell, never on a silently different one.
     resdir = os.path.abspath(workdir) if workdir else os.getcwd()
@@ -1125,7 +1092,7 @@ def run_drc(gds_path, cell_name=None, engine="magic", workdir=None, clean=False,
     from mg import mim_m2m3
 
     try:
-        compatibility = mim_m2m3.prepare_compat(
+        compatibility = None if installed else mim_m2m3.prepare_compat(
             os.path.abspath(workdir) if workdir else os.getcwd(), gds_path, _config.pdk_config(), cell=cell
         )
     except mim_m2m3.MimPatchError as exc:
@@ -1140,7 +1107,9 @@ def run_drc(gds_path, cell_name=None, engine="magic", workdir=None, clean=False,
             "log": str(exc),
             "summary": f"DRC: CANNOT CONFIGURE ({exc})",
         }
-    if compatibility:
+    if installed:
+        env["MG_MAGIC_RCFILE"] = str(_config.pdk_config().magicrc)
+    elif compatibility:
         env["MG_MAGIC_RCFILE"] = compatibility["rcfile"]
     elif _config.pdk_config().pdk == "ihp-sg13g2":
         from mg.ihp_verify import hbt_drc_engine
@@ -1472,89 +1441,6 @@ def _mos_alt():
     return "|".join(re.escape(m) for m in sorted(_default_mosfet_models(profile)))
 
 
-def _match_extracted_to_schematic(xtr_lines, xtr_ports, sch_lines, sch_ports):
-    """Match extracted X-instances to schematic M-instances by topology.
-
-    Returns:
-        (merged_map, xtr_node_to_sch_net):
-            merged_map: dict mapping internal node → set of merged schematic net names
-            xtr_node_to_sch_net: dict mapping internal node → single merged net name
-    """
-    xtr_devs = []
-    sch_devs = []
-
-    for line in xtr_lines:
-        m = re.match(r'X(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(' + _mos_alt() + r')\s', line)
-        if m:
-            idx, d, g, s, b, model = m.groups()
-            wm = re.search(r'\bw=(\S+)', line, re.IGNORECASE)
-            w = wm.group(1) if wm else "?"
-            xtr_devs.append((int(idx), model, d, g, s, b, w))
-
-    for line in sch_lines:
-        m = re.match(r'XM(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(' + _mos_alt() + r')\s', line)
-        if m:
-            idx, d, g, s, b, model = m.groups()
-            wm = re.search(r'W=(\S+)', line)
-            w = wm.group(1) if wm else "?"
-            sch_devs.append((int(idx), model, d, g, s, b, w))
-
-    node_to_sch_net = {}
-    used_sch = set()
-
-    for xd in xtr_devs:
-        xi, xm, xdrain, xgate, xsrc, xbody, xw = xd
-        best_match = None
-        best_score = -1
-        for sd in sch_devs:
-            si, sm, sdrain, sgate, ssrc, sbody, sw = sd
-            if si in used_sch:
-                continue
-            score = 0
-            if xm == sm:
-                score += 10
-            if sdrain in sch_ports:
-                if xdrain == sdrain:
-                    score += 8
-                elif xdrain not in xtr_ports:
-                    score -= 5
-            if sgate in sch_ports:
-                if xgate == sgate:
-                    score += 8
-                elif xgate not in xtr_ports:
-                    score -= 5
-            if xw != "?" and sw != "?" and xw.upper() == sw.upper():
-                score += 5
-            if xsrc.upper() in ("VDD", "VSS") and ssrc.upper() in ("VDD", "VSS"):
-                score += 2
-            if xbody.upper() in ("VDD", "VSS") and sbody.upper() in ("VDD", "VSS"):
-                score += 2
-            if score > best_score:
-                best_score = score
-                best_match = sd
-        if best_match:
-            si, sm, sdrain, sgate, ssrc, sbody, sw = best_match
-            used_sch.add(si)
-            pins_xtr = [xdrain, xgate, xsrc, xbody]
-            pins_sch = [sdrain, sgate, ssrc, sbody]
-            for pxtr, psch in zip(pins_xtr, pins_sch):
-                if pxtr not in xtr_ports:
-                    if pxtr not in node_to_sch_net:
-                        node_to_sch_net[pxtr] = set()
-                    node_to_sch_net[pxtr].add(psch)
-                elif psch not in sch_ports:
-                    # Port pin reused for internal connection — track it
-                    if pxtr not in node_to_sch_net:
-                        node_to_sch_net[pxtr] = set()
-                    node_to_sch_net[pxtr].add(psch)
-
-    merged_map = {}
-    for node, nets in node_to_sch_net.items():
-        if len(nets) > 1:
-            merged_map[node] = nets
-    return merged_map, node_to_sch_net
-
-
 def _merge_schematic_nets(sch_content, merge_map):
     """DISABLED — retained only to document why automatic net merging is off.
 
@@ -1736,7 +1622,7 @@ def _netgen_setup_path():
     return setup_path
 
 
-def _write_netgen_setup(wd, compatibility):
+def _write_netgen_setup(wd, compatibility, *, exact_units=False):
     """Write a run-local setup, keeping installed PDK files unchanged."""
     setup_path = _netgen_setup_path()
     # Custom setup: no permute default (prevents top-cell port reordering),
@@ -1745,6 +1631,17 @@ def _write_netgen_setup(wd, compatibility):
     with open(setup_path) as f:
         setup_text = f.read()
     setup_text = lvs_setup_text(setup_text, _active_profile())
+    if exact_units:
+        # Both circuits explicitly contain every unit. Comparing each unit
+        # avoids order-dependent parallel/series reduction of tapped bridges.
+        import re
+
+        def keep_individual(match):
+            return 'if {![string match "sky130_fd_pr__res_xhigh_po_*" $dev]} {' + match[0] + '}'
+
+        setup_text = re.sub(
+            r'property "-circuit[12] \$dev" (?:series|parallel) [^\n]+', keep_individual, setup_text
+        )
     netgen_compat = None
     if compatibility and compatibility.get("patch") == "gf180-mim-m2m3":
         from mg import mim_m2m3
@@ -1823,6 +1720,162 @@ def _netgen_failure(result, cell, inputs):
     }
 
 
+def _write_text(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+    return path
+
+
+def _prepare_comparison(flat_path, sch_path, sch_text, cell, wd, expected_unused_mos):
+    """Write the two netlists Netgen compares; the raw extraction stays on disk for PEX.
+
+    Dummy gates listed in the schematic ("explicit" mode) are compared as
+    devices. Otherwise fully shorted MOS are removed from BOTH sides by the
+    same rule. Returns (layout path, schematic path, dummy mode, counts).
+    """
+    with open(flat_path) as f:
+        filtered, unused_layout = filter_unused_mos(f.read())
+    sch_filtered, unused_sch = filter_unused_mos(sch_text)
+    dummy_mode = _dummy_mode(sch_text)
+    xtr_path = flat_path
+    comparison_copy = os.path.join(wd, f"{cell}.lvs_schematic.spice")
+    if unused_layout and dummy_mode == "filtered":
+        xtr_path = _write_text(os.path.join(wd, f"{cell}_extracted_lvs.spice"), filtered)
+    if unused_sch and dummy_mode == "filtered":
+        sch_path = _write_text(comparison_copy, sch_filtered)
+
+    # Composed parents carry GF180 standard cells whose SPICE names the
+    # 6V models while Magic extracts 05v0: align the comparison copy only.
+    renamed = 0
+    if _std_cell_alignment_applies():
+        with open(sch_path) as f:
+            aligned, renamed = align_std_cell_models(f.read())
+    if renamed:
+        sch_path = _write_text(comparison_copy, aligned)
+        print(
+            f"  [LVS] standard-cell models aligned to the Magic extraction: {renamed} devices (06v0 -> 05v0)"
+        )
+    if dummy_mode == "explicit":
+        print(
+            f"  [LVS] dummy gates compared explicitly: {len(unused_sch)} "
+            f"listed in the schematic, {len(unused_layout)} in the layout"
+        )
+    elif unused_layout or unused_sch:
+        print(
+            f"  [LVS] unused-device filter: {len(unused_layout)} fully "
+            f"shorted MOS removed from the layout netlist, "
+            f"{len(unused_sch)} from the schematic"
+        )
+    return (
+        xtr_path,
+        sch_path,
+        dummy_mode,
+        {
+            "layout": len(unused_layout),
+            "schematic": len(unused_sch),
+            "expected": expected_unused_mos,
+            "devices": unused_layout,
+            "std_cell_models_aligned": renamed,
+            "removed": dummy_mode == "filtered",
+        },
+    )
+
+
+def _lvs_skipped(xtr, cell, gds_path, inputs):
+    """Result when extraction gave no netlist: nothing to compare, so never a pass.
+
+    Never hand Netgen another file instead. It accepts a binary GDS and hangs.
+    """
+    msg = xtr.get("message") or "Magic extraction produced no usable netlist"
+    bjt_normalization = xtr.get("bjt_normalization", {})
+    status = FAIL if bjt_normalization.get("status") == FAIL else SKIP
+    detail = "\n".join(f"    {line_text}" for line_text in xtr.get("relevant", [])[:5])
+    report = (
+        f"[ERROR][MAGIC_EXTRACTION]\n\n"
+        f"Magic failed while extracting:\n"
+        f"  design : {cell}\n"
+        f"  GDS    : {gds_path}\n"
+        f"  tool   : {xtr.get('tool', 'magic')}\n\n"
+        f"  {msg}\n"
+        + (f"\nRelevant output:\n{detail}\n" if detail else "")
+        + "\nLVS was SKIPPED because no valid extracted SPICE netlist "
+        "was generated.\n" + (f"\nFull log:\n  {xtr.get('log_path')}\n" if xtr.get("log_path") else "")
+    )
+    print(report)
+    return {
+        "match": False,
+        "status": status,
+        "stage": "lvs",
+        "skipped_because": "extraction",
+        "inputs": inputs,
+        "extraction": {k: xtr.get(k) for k in ("status", "message", "log_path", "tool")},
+        "report_path": None,
+        "bjt_normalization": bjt_normalization,
+        "pnp_normalization": xtr.get("pnp_normalization", bjt_normalization),
+        "log": report,
+        "summary": {
+            "match": False,
+            "status": status,
+            "topology_match": False,
+            "property_errors": False,
+            "pin_matching_failed": False,
+            "property_mismatches": [],
+            "device_mismatch": None,
+            "net_mismatch": None,
+            "mismatch_counts_reason": "LVS was skipped: no extracted netlist",
+            "port_swaps": [],
+            "missing_devices": [],
+            "message": "LVS SKIPPED — Magic extraction did not produce a valid netlist (see extraction log)",
+        },
+    }
+
+
+def _retry_permuted(compare, xtr_path, cell, wd):
+    """Compare again with drain and source exchanged.
+
+    Returns (report path, log, summary), or None when Netgen gave no answer.
+    """
+    print("  [LVS] mismatch — retrying with permuted D/S…")
+    try:
+        with open(xtr_path) as f:
+            permuted = permute_mosfet_sd(f.read())
+        path = _write_text(os.path.join(wd, f"{cell}_permuted_flat.spice"), permuted)
+        r, report_path = compare(path, os.path.join(wd, f"{cell}.lvs_permuted.out"))
+        if r is None or r.get("status") in (ERROR, TIMEOUT):
+            print("  [LVS] permuted retry failed (netgen error)")
+            return None
+        return report_path, r.get("output", ""), _parse_lvs_summary(report_path)
+    except Exception as e:
+        print(f"  [LVS] permute fallback error: {e}")
+        return None
+
+
+def _check_dummy_count(summary, unused, dummy_mode, expected):
+    """Fail LVS unless exactly the drawn dummy gates were found.
+
+    Not a tolerance: the placer knows how many it drew. Any other number means
+    a device is fully shorted that should not be, or a dummy is misplaced.
+    """
+    summary["unused_mos_filtered"] = unused
+    summary["dummy_mode"] = dummy_mode
+    listed = unused["schematic"]
+    explicit = dummy_mode == "explicit"
+    if explicit:
+        summary["dummies_compared"] = listed
+    if expected is None or (listed if explicit else unused["layout"] - listed) == int(expected):
+        return
+    if explicit:
+        reason = f"the schematic lists {listed} dummy gate(s) but the layout was drawn with {int(expected)}"
+    else:
+        reason = (
+            f"{unused['layout']} fully shorted MOS device(s) were filtered from the layout "
+            f"({listed} from the schematic) but the layout was drawn with {int(expected)} dummy gate(s)"
+        )
+    summary["match"] = False
+    summary["message"] = f"LVS FAIL: {reason}; netgen said: {summary.get('message')}"
+    print(f"  [LVS] {summary['message']}")
+
+
 def run_lvs(
     gds_path,
     netlist_path=None,
@@ -1871,7 +1924,45 @@ def run_lvs(
                summary: dict}  — summary has keys: match, device_mismatch,
                net_mismatch, port_swaps, missing_devices, message, and
                unused_mos_filtered ({layout, schematic, expected, devices}).
+               A mismatch is confirmed by a second extraction
+               (:mod:`mg.extraction_guard`).
     """
+    from mg.extraction_guard import confirm_mismatch
+
+    cell_name = cell_name or os.path.splitext(os.path.basename(gds_path))[0]
+    workdir = os.path.abspath(workdir) if workdir else tempfile.mkdtemp(prefix="lvs_")
+
+    def compare(folder):
+        return _run_lvs_once(
+            gds_path,
+            netlist_path,
+            netlist_content,
+            cell_name,
+            folder,
+            auto_fix_ports,
+            auto_permute_sd,
+            timeout,
+            expected_unused_mos,
+        )
+
+    result = compare(workdir)
+    if result.get("match") or result.get("stage") != "lvs" or not result.get("report_path"):
+        return result
+    return confirm_mismatch(compare, result, cell_name, workdir)
+
+
+def _run_lvs_once(
+    gds_path,
+    netlist_path,
+    netlist_content,
+    cell_name,
+    workdir,
+    auto_fix_ports,
+    auto_permute_sd,
+    timeout,
+    expected_unused_mos,
+):
+    """One extraction and Netgen comparison. See :func:`run_lvs`."""
     _check_env()
     gds_path = os.path.abspath(gds_path)
     if not os.path.isfile(gds_path):
@@ -1885,7 +1976,6 @@ def run_lvs(
     )
 
     # Extract layout
-    bjt_lvs_defaults = {"count": 0, "checked_count": 0}
     xtr = extract_layout_netlist(gds_path, cell, wd, timeout=timeout, netlist_text=sch_text)
     profile = _active_profile()
     if profile is not None and profile.name == "ihp-sg13cmos5l" and re.search(r"(?i)\bcap_cmomf\b", sch_text):
@@ -1905,218 +1995,68 @@ def run_lvs(
                 log_path=native["log_path"],
             )
         xtr.update(success=True, netlist_path=path)
-    if xtr["success"]:
-        # Compare the extracted topology as-is. Merging schematic nets to
-        # compensate for source/drain swaps can mask real shorts. Netgen
-        # handles legal swaps through the PDK setup.
+    if not xtr["success"]:
+        return _lvs_skipped(xtr, cell, gds_path, inputs)
 
-        flat_path = _flatten_netlist(xtr["netlist_path"])
-        if sch_ports and auto_fix_ports:
-            fix_port_order(flat_path, sch_ports, cell=cell)
-        xtr_path = flat_path
+    # Compare the extracted topology as-is. Merging schematic nets to
+    # compensate for source/drain swaps can mask real shorts. Netgen
+    # handles legal swaps through the PDK setup.
+    flat_path = _flatten_netlist(xtr["netlist_path"])
+    if sch_ports and auto_fix_ports:
+        fix_port_order(flat_path, sch_ports, cell=cell)
+    xtr_path, sch_path, dummy_mode, unused = _prepare_comparison(
+        flat_path, sch_path, sch_text, cell, wd, expected_unused_mos
+    )
+    normalization = {
+        "bjt_normalization": xtr.get("bjt_normalization", {"count": 0}),
+        "pnp_normalization": xtr.get("pnp_normalization", {"count": 0}),
+    }
 
-        # Dummy gates are in the layout and not in the schematic. Filter the
-        # fully shorted MOS devices from BOTH sides — the same rule for both,
-        # so a schematic that lists its dummies still compares correctly —
-        # and keep the unfiltered extraction on disk for PEX and inspection.
-        with open(flat_path) as f:
-            filtered, unused_layout = filter_unused_mos(f.read())
-        sch_filtered, unused_sch = filter_unused_mos(sch_text)
-        dummy_mode = _dummy_mode(sch_text)
-        # dummy_mode "explicit": the schematic lists its dummy gates, so they
-        # are compared as devices and nothing is removed from either side.
-        if unused_layout and dummy_mode == "filtered":
-            xtr_path = os.path.join(wd, f"{cell}_extracted_lvs.spice")
-            with open(xtr_path, "w") as f:
-                f.write(filtered)
-        if unused_sch and dummy_mode == "filtered":
-            sch_path = os.path.join(wd, f"{cell}.lvs_schematic.spice")
-            with open(sch_path, "w") as f:
-                f.write(sch_filtered)
-        # Composed parents carry GF180 standard cells whose SPICE names the
-        # 6V models while Magic extracts 05v0: align the comparison copy only.
-        with open(sch_path) as f:
-            sch_cmp = f.read()
-        if _std_cell_alignment_applies():
-            sch_aligned, std_renamed = align_std_cell_models(sch_cmp)
-        else:
-            sch_aligned, std_renamed = sch_cmp, 0
-        if std_renamed:
-            sch_path = os.path.join(wd, f"{cell}.lvs_schematic.spice")
-            with open(sch_path, "w") as f:
-                f.write(sch_aligned)
-            print(
-                f"  [LVS] standard-cell models aligned to the Magic "
-                f"extraction: {std_renamed} devices (06v0 -> 05v0)"
-            )
-        unused = {
-            "layout": len(unused_layout),
-            "schematic": len(unused_sch),
-            "expected": expected_unused_mos,
-            "devices": unused_layout,
-            "std_cell_models_aligned": std_renamed,
-            "removed": dummy_mode == "filtered",
-        }
-        if dummy_mode == "explicit":
-            print(
-                f"  [LVS] dummy gates compared explicitly: {len(unused_sch)} "
-                f"listed in the schematic, {len(unused_layout)} in the layout"
-            )
-        elif unused_layout or unused_sch:
-            print(
-                f"  [LVS] unused-device filter: {len(unused_layout)} fully "
-                f"shorted MOS removed from the layout netlist, "
-                f"{len(unused_sch)} from the schematic"
-            )
-        # Native BJT extraction omits semantic defaults that a schematic may
-        # spell out. Complete BOTH comparison copies, using qualified active
-        # model defaults; never edit raw extraction, schematic inputs or PEX.
-        from mg.magic_compat import prepare_bjt_lvs_comparison, BJTOrderError
+    # Native BJT extraction omits semantic defaults that a schematic may
+    # spell out. Complete BOTH comparison copies, using qualified active
+    # model defaults; never edit raw extraction, schematic inputs or PEX.
+    from mg.magic_compat import prepare_bjt_lvs_comparison, BJTOrderError
 
-        try:
-            bjt_lvs_defaults = prepare_bjt_lvs_comparison(
-                xtr_path, sch_path, workdir=wd, cfg=_config.pdk_config()
-            )
-        except (BJTOrderError, OSError, UnicodeError) as exc:
-            message = f"BJT LVS default qualification failed: {exc}"
-            return {
-                "match": False,
-                "status": FAIL,
-                "stage": "lvs",
-                "report_path": None,
-                "inputs": inputs,
-                "log": message,
-                "summary": {"match": False, "status": FAIL, "message": message},
-                "bjt_lvs_defaults": {"status": FAIL, "message": message},
-                "bjt_normalization": xtr.get("bjt_normalization", {"count": 0}),
-                "pnp_normalization": xtr.get("pnp_normalization", {"count": 0}),
-            }
-        xtr_path = bjt_lvs_defaults["layout_path"]
-        sch_path = bjt_lvs_defaults["schematic_path"]
-    else:
-        # LVS depends on extraction; without an extracted netlist there is
-        # nothing to compare and the stage is SKIPPED, not failed-open.
-        #
-        # This branch used to read `xtr_path = gds_path`, handing netgen the
-        # raw GDS as though it were a netlist. netgen does not reject binary
-        # input — it waits, and the regression stopped dead at the first
-        # circuit. Never substitute a different file for a missing one.
-        msg = xtr.get("message") or "Magic extraction produced no usable netlist"
-        bjt_normalization = xtr.get("bjt_normalization", {})
-        lvs_status = FAIL if bjt_normalization.get("status") == FAIL else SKIP
-        detail = "\n".join(f"    {line_text}" for line_text in xtr.get("relevant", [])[:5])
-        report_txt = (
-            f"[ERROR][MAGIC_EXTRACTION]\n\n"
-            f"Magic failed while extracting:\n"
-            f"  design : {cell}\n"
-            f"  GDS    : {gds_path}\n"
-            f"  tool   : {xtr.get('tool', 'magic')}\n\n"
-            f"  {msg}\n"
-            + (f"\nRelevant output:\n{detail}\n" if detail else "")
-            + "\nLVS was SKIPPED because no valid extracted SPICE netlist "
-            "was generated.\n" + (f"\nFull log:\n  {xtr.get('log_path')}\n" if xtr.get("log_path") else "")
-        )
-        print(report_txt)
+    try:
+        bjt_defaults = prepare_bjt_lvs_comparison(xtr_path, sch_path, workdir=wd, cfg=_config.pdk_config())
+    except (BJTOrderError, OSError, UnicodeError) as exc:
+        message = f"BJT LVS default qualification failed: {exc}"
         return {
             "match": False,
-            "status": lvs_status,
+            "status": FAIL,
             "stage": "lvs",
-            "skipped_because": "extraction",
-            "inputs": inputs,
-            "extraction": {k: xtr.get(k) for k in ("status", "message", "log_path", "tool")},
             "report_path": None,
-            "bjt_normalization": bjt_normalization,
-            "pnp_normalization": xtr.get("pnp_normalization", bjt_normalization),
-            "log": report_txt,
-            "summary": {
-                "match": False,
-                "status": lvs_status,
-                "topology_match": False,
-                "property_errors": False,
-                "pin_matching_failed": False,
-                "property_mismatches": [],
-                "device_mismatch": None,
-                "net_mismatch": None,
-                "mismatch_counts_reason": "LVS was skipped: no extracted netlist",
-                "port_swaps": [],
-                "missing_devices": [],
-                "message": "LVS SKIPPED — Magic extraction did not produce a "
-                "valid netlist (see extraction log)",
-            },
+            "inputs": inputs,
+            "log": message,
+            "summary": {"match": False, "status": FAIL, "message": message},
+            "bjt_lvs_defaults": {"status": FAIL, "message": message},
+            **normalization,
         }
+    xtr_path = bjt_defaults["layout_path"]
+    sch_path = bjt_defaults["schematic_path"]
 
-    from functools import partial
-
-    _compat = xtr.get("compatibility")
-    custom_setup, netgen_compat = _write_netgen_setup(wd, _compat)
+    compat = xtr.get("compatibility")
+    with open(sch_path) as f:
+        exact_units = getattr(profile, "name", None) == "sky130A" and "MBGRM" in f.read()
+    custom_setup, netgen_compat = _write_netgen_setup(wd, compat, exact_units=exact_units)
     compare = partial(
         _invoke_netgen, cell=cell, sch_path=sch_path, custom_setup=custom_setup, wd=wd, timeout=timeout
     )
-
-    # ── First attempt: original extracted netlist ──
-    report = os.path.join(wd, f"{cell}.lvs.out")
-    r, report_path = compare(xtr_path, report)
-
+    r, report_path = compare(xtr_path, os.path.join(wd, f"{cell}.lvs.out"))
     if r is None or r.get("status") in (ERROR, TIMEOUT):
         return _netgen_failure(r, cell, inputs)
-
     log = r.get("output", "")
     summary = _parse_lvs_summary(report_path)
 
-    # ── Fallback: permute D/S and retry ──
-    if not summary["match"] and auto_permute_sd and xtr.get("success"):
-        print("  [LVS] mismatch — retrying with permuted D/S…")
-        try:
-            perm_path = os.path.join(wd, f"{cell}_permuted_flat.spice")
-            with open(xtr_path) as f:
-                perm_content = permute_mosfet_sd(f.read())
-            with open(perm_path, "w") as f:
-                f.write(perm_content)
-            report2 = os.path.join(wd, f"{cell}.lvs_permuted.out")
-            r2, report_path2 = compare(perm_path, report2)
-            if r2 is not None and r2.get("status") not in (ERROR, TIMEOUT):
-                log2 = r2.get("output", "")
-                summary2 = _parse_lvs_summary(report_path2)
-                if summary2["match"]:
-                    print("  [LVS] permuted D/S → MATCH ✓")
-                    report_path = report_path2
-                    log = log2
-                    summary = summary2
-                else:
-                    print("  [LVS] permuted D/S still MISMATCH — issue is NOT D/S ordering")
-                    log += "\n\n--- permuted retry ---\n" + log2
-            else:
-                print("  [LVS] permuted retry failed (netgen error)")
-        except Exception as e:
-            print(f"  [LVS] permute fallback error: {e}")
+    retry = _retry_permuted(compare, xtr_path, cell, wd) if auto_permute_sd and not summary["match"] else None
+    if retry and retry[2]["match"]:
+        print("  [LVS] permuted D/S → MATCH ✓")
+        report_path, log, summary = retry
+    elif retry:
+        print("  [LVS] permuted D/S still MISMATCH — issue is NOT D/S ordering")
+        log += "\n\n--- permuted retry ---\n" + retry[1]
 
-    summary["unused_mos_filtered"] = unused
-    summary["dummy_mode"] = dummy_mode
-    if dummy_mode == "explicit":
-        summary["dummies_compared"] = unused["schematic"]
-        if expected_unused_mos is not None and unused["schematic"] != int(expected_unused_mos):
-            summary["match"] = False
-            summary["message"] = (
-                f"LVS FAIL: the schematic lists {unused['schematic']} dummy gate(s) "
-                f"but the layout was drawn with {int(expected_unused_mos)}; "
-                f"netgen said: {summary.get('message')}"
-            )
-            print(f"  [LVS] {summary['message']}")
-    elif expected_unused_mos is not None and unused["layout"] - unused["schematic"] != int(
-        expected_unused_mos
-    ):
-        # Not a tolerance: the placer knows how many dummy gates it drew.
-        # Any other number means a device is fully shorted that should not
-        # be, or a dummy is not where it was drawn.
-        summary["match"] = False
-        summary["message"] = (
-            f"LVS FAIL: {unused['layout']} fully shorted MOS device(s) were "
-            f"filtered from the layout ({unused['schematic']} from the "
-            f"schematic) but the layout was drawn with "
-            f"{int(expected_unused_mos)} dummy gate(s); netgen said: "
-            f"{summary.get('message')}"
-        )
-        print(f"  [LVS] {summary['message']}")
+    _check_dummy_count(summary, unused, dummy_mode, expected_unused_mos)
     summary["status"] = PASS if summary["match"] else FAIL
     return {
         "match": summary["match"],
@@ -2128,11 +2068,10 @@ def run_lvs(
         "summary": summary,
         "tool": r.get("tool", "netgen"),
         "log_path": r.get("log"),
-        "bjt_lvs_defaults": bjt_lvs_defaults,
-        "compatibility": _compat,
+        "bjt_lvs_defaults": bjt_defaults,
+        "compatibility": compat,
         "netgen_compatibility": netgen_compat,
-        "bjt_normalization": xtr.get("bjt_normalization", {"count": 0}),
-        "pnp_normalization": xtr.get("pnp_normalization", {"count": 0}),
+        **normalization,
     }
 
 
@@ -2222,6 +2161,34 @@ def _align_pex_ports(path, schematic, cell, extracted_cell):
         fix_port_order(path, source[0]["ports"], cell=extracted_cell)
 
 
+def _sky130_pnp_extractor(stock, schematic):
+    """Use the installed, pinned PNP boundary fix only for SKY130 PNP extraction."""
+    import json
+    import sys
+    from pathlib import Path
+
+    from mg.magic_compat import _sha
+
+    root = Path(sys.prefix) / "share/mg/sky130-pnp-magic"
+    manifest = root / "build.json"
+    if not manifest.is_file() or not Path(schematic).is_file():
+        return stock
+    if "sky130_fd_pr__pnp_" not in Path(schematic).read_text().lower():
+        return stock
+    record = json.loads(manifest.read_text())
+    if _sha(Path(stock).resolve()) != record["stock_sha256"]:
+        return stock
+    engine = root / "bin/magic"
+    if (
+        record["patch"] != "sky130-pnp-boundary"
+        or record["patched_sha256"] != "4ec251bfdb58242755f8c252f681da3bc7d6401b81c1904a4cf14eb8cd8e5324"
+        or _sha(engine) != record["binary_sha256"]
+        or _sha(root / "lib/magic/tcl/tclmagic.so") != record["library_sha256"]
+    ):
+        raise ValueError("Invalid SKY130 PNP Magic build identity")
+    return str(engine)
+
+
 def run_pex(
     gds_path,
     cell_name=None,
@@ -2289,6 +2256,8 @@ def run_pex(
     from mg import mim_m2m3
 
     sch_file = os.path.join(resdir, f"{cell}.spice")
+    if _config.pdk_config().pdk == "sky130A":
+        env["MG_MAGIC"] = _sky130_pnp_extractor(env["MG_MAGIC"], sch_file)
     try:
         pex_compat = mim_m2m3.prepare_compat(
             resdir,
@@ -2350,22 +2319,12 @@ def run_pex(
             log += "\n" + bjt_normalization["message"]
             pex_path = None
 
-    # ── Post-process: subcircuit passives under `.option scale` ──
-    rescaled = 0
+    # ngspice misreads junction and subcircuit geometry given in scale units.
     if pex_path:
-        try:
-            with open(pex_path) as f:
-                original = f.read()
-            fixed, rescaled = rescale_subckt_passives(original)
-            if rescaled:
-                with open(pex_path, "w") as f:
-                    f.write(fixed)
-                log += (
-                    f"\n[PEX] {rescaled} subcircuit passive(s): r_/c_ width and "
-                    f"length converted from .option scale units to um"
-                )
-        except Exception as e:  # noqa: BLE001
-            log += f"\n[PEX] passive rescaling skipped: {e}"
+        with open(pex_path) as f:
+            if has_scale_option(f.read()):
+                log += "\n[PEX] rejected: the extracted netlist uses .option scale"
+                pex_path = None
 
     # Magic may put the substrate first, even when the schematic lists it last.
     # Do this before recording the delivered netlist hash.

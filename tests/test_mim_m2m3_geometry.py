@@ -20,15 +20,17 @@ def _pdk_root() -> Path:
 
 
 def _deck() -> str:
-    p = _pdk_root() / "libs.tech/klayout/tech/drc/rule_decks/mim_a.drc"
-    if not p.is_file():
-        pytest.skip("GF180 foundry deck not installed")
-    return p.read_text()
+    # The rule files were renamed from .drc to .rb in newer PDK releases.
+    decks = _pdk_root() / "libs.tech/klayout/tech/drc/rule_decks"
+    for p in (decks / "mim_a.rb", decks / "mim_a.drc"):
+        if p.is_file():
+            return p.read_text()
+    pytest.skip("GF180 foundry deck not installed")
 
 
 def _num(pattern: str, text: str) -> float:
     m = re.search(pattern, text)
-    assert m, f"pattern {pattern!r} not found in mim_a.drc"
+    assert m, f"pattern {pattern!r} not found in the mim_a deck"
     return float(m.group(1).replace("_", ""))
 
 
@@ -70,7 +72,7 @@ def test_constants_match_the_deck():
 
 
 def test_option_a_switch_exists_in_deck():
-    assert "MIM_OPTION == 'A'" in _deck()
+    assert "mim_option == 'a'" in _deck().lower()
 
 
 @pytest.mark.parametrize("size", [5.0, 6.0, 12.5, 22.0, 53.0])

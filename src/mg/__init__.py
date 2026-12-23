@@ -26,9 +26,9 @@ than reaching for internals:
     mg.flow_runtime   real ngspice/Magic/netgen hooks for that flow
     mg.pipeline       the flows that tie the above together
 
-`mg.placement` and `mg.routing` are the superseded first-generation
-implementations. They are kept working for backward compatibility; new work
-should use `mg.placement_engine` and `mg.router`.
+`mg.legacy_flow`, `mg.placement` and `mg.routing` are the superseded
+first-generation flow, kept for backward compatibility. New work should use
+`mg.pipeline`, `mg.placement_engine` and `mg.router`.
 """
 
 # ── environment first, imports second ─────────────────────────────────
@@ -71,9 +71,10 @@ _LAZY = {
     # mg.pipeline
     "spice_to_gds_with_checks": "pipeline",
     "spice_to_gds_with_checks_ctx": "pipeline",
-    "spice_to_gds_with_checks_legacy": "pipeline",
-    "spice_to_gds": "pipeline",
     "spice_to_gds_ctx": "pipeline",
+    # mg.legacy_flow
+    "spice_to_gds_with_checks_legacy": "legacy_flow",
+    "spice_to_gds": "legacy_flow",
     # mg.specs
     "Spec": "specs",
     "SpecResult": "specs",
@@ -212,115 +213,6 @@ def __dir__():
     return sorted(set(globals()) | set(_LAZY))
 
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
-__all__ = [
-    # design flow (two loops: pre-layout, then PEX-aware)
-    "Spec",
-    "SpecResult",
-    "SpecReport",
-    "Degradation",
-    "evaluate_specs",
-    "compare_degradation",
-    "format_spec_table",
-    "DesignFlow",
-    "DesignPoint",
-    "FlowConfig",
-    "FlowHooks",
-    "FlowResult",
-    "LayoutResult",
-    "IterationRecord",
-    "Stage",
-    "Outcome",
-    "Failure",
-    "run_flow",
-    "make_hooks",
-    "measure_ac_metrics",
-    "scale_device_widths",
-    "default_tune_pre",
-    "default_tune_post",
-    # flows
-    "spice_to_gds_with_checks",
-    "spice_to_gds_with_checks_ctx",
-    "spice_to_gds_with_checks_legacy",
-    "spice_to_gds",
-    "spice_to_gds_ctx",
-    # design description
-    "parse_netlist_with_pdk",
-    "build_design_context",
-    "DesignContext",
-    "Device",
-    "Net",
-    "MatchingGroup",
-    "SymmetryConstraint",
-    "Placement",
-    "PinAccessPoint",
-    "Zone",
-    "Obstacle",
-    "Segment",
-    "Via",
-    "RoutePlan",
-    "RoutedNet",
-    "RoutingFailure",
-    "PlacementFeedback",
-    "DRCViolation",
-    "LVSViolation",
-    "BoundingBox",
-    "CongestionMap",
-    # technology
-    "PDKRules",
-    "get_rules",
-    "DEVICES",
-    "SPICE_MODELS",
-    "lookup",
-    "print_catalog",
-    # physical
-    "PlacementConfig",
-    "place",
-    "place_with_routability",
-    "build_device",
-    "GridRouter",
-    "RouterConfig",
-    "OccupancyDB",
-    "realize",
-    "add_power_strips",
-    "add_double_guardring",
-    "manual_power",
-    # verification
-    "connectivity",
-    "run_drc",
-    "run_lvs",
-    "run_pex",
-    "check_tools",
-    "validate_gds",
-    "extract_layout_netlist",
-    "fix_port_order",
-    "run_spice",
-    "raw_to_csv",
-    "parse_dat",
-    "pdk_path",
-    "Testbench",
-    "SimResult",
-    "MonteCarloResult",
-    "fft",
-    "write_all",
-    "classify_ports",
-    "OutputSet",
-    "PortSpec",
-    "MacroConfig",
-    "MacroConfigError",
-    # helpers
-    "clean_param",
-    "display_gds",
-    "display_component",
-    "GDS_PATH",
-    "SVG_PATH",
-    # superseded
-    "placement",
-    "manual_placement",
-    "auto_router",
-    "manual_route",
-    "set_pdk",
-    "get_pdk",
-    "__version__",
-]
+__all__ = [*_LAZY, "connectivity", "__version__"]

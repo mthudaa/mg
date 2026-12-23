@@ -168,7 +168,7 @@ def test_secret_named_config_alias_is_rejected_before_read(tmp_path,monkeypatch)
 def test_same_net_via_pad_notch_is_filled_without_bridging_foreign_metal():
     from mg.router import _same_net_notch_fills
     from mg.design_context import Segment,Via
-    rules=SimpleNamespace(min_spacing=lambda layer:.28,min_width=lambda layer:.28,layer_tuple=lambda layer:(42 if layer=='met3' else 46,0),
+    rules=SimpleNamespace(manufacturing_grid=lambda:.005,min_spacing=lambda layer:.28,min_width=lambda layer:.28,layer_tuple=lambda layer:(42 if layer=='met3' else 46,0),
                           layers_traversed=lambda lo,hi:[lo,hi])
     ctx=SimpleNamespace(rules=rules,obstacles=[],segments=[
         Segment('vdd','met3',33.815,31.245,34.795,31.245,.28),

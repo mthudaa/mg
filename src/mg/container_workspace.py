@@ -6,14 +6,17 @@ task-owned, has networking disabled, and exports its output before removal.
 """
 
 from __future__ import annotations
+import contextlib
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import tarfile
 import tempfile
+import threading
 import uuid
 
 
@@ -268,6 +271,28 @@ def pdk_volume(pdk, image, outdir, *, extension=None, pdk_name='gf180mcuD'):
     return volume
 
 
+@contextlib.contextmanager
+def _cleanup_on_sigterm():
+    """Turn SIGTERM into an exception, so that a cancelled job removes its container.
+
+    A handler that is already installed, such as the one of a job process, stays.
+    """
+    main = threading.current_thread() is threading.main_thread()
+    if not main or signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL:
+        yield
+        return
+
+    def stop(signum, frame):
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+@_cleanup_on_sigterm()
 def execute_streamed(argv, *, root, outdir, pdk, image, log, timeout, pdk_name='gf180mcuD'):
     """Stream separate source/output trees, rewriting only the transported config."""
     root = Path(root).resolve()

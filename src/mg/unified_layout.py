@@ -13,12 +13,17 @@ import klayout.db as db
 from mg.ihp_analog import recognize
 from mg.ihp_cells import nm
 from mg.ihp_layout import finish
+from mg.route_cost import WireModel
 from mg.netlist_check import validate_layout_netlist, _length_um
+
+
+class IsolationUnavailable(ValueError):
+    """The selected process lacks a mask required by this circuit."""
 
 
 def requested(hints):
     return isinstance(hints, dict) and (
-        hints.get("routing_style") in ("unified", "hybrid")
+        hints.get("routing_style") in ("unified", "hybrid", "adaptive_hv")
         or (hints.get("placement_style") == "hybrid" and "routing_style" not in hints)
     )
 
@@ -67,6 +72,7 @@ class Tech:
     gap: int
     pitch: int
     models: tuple
+    route_model: WireModel
     local: tuple = ()
     upper: tuple = ()
     fingers: str = "nf"
@@ -95,6 +101,8 @@ class Tech:
     compact_input_half: int = 295
     # Device edge to contacted guard centreline, on the 10 nm placement grid.
     # Includes tap/implant overlap, poly end or gate stack, and M1 clearance.
+    tap_reach_nm: int = 0
+    passive_top_gap_nm: int = 3500
     active_guard_nm: int = 960
     gate_guard_nm: int = 1460
     poly_guard_nm: int = 680
@@ -121,10 +129,12 @@ GF = Tech(
     570,
     2400,
     ("nfet_03v3", "pfet_03v3"),
+    WireModel((90, 15.016, 33.938), (90, 10.094, 30.707), 4500),
     upper=(((81, 0), "Metal5"),),
     bjt_half=190,
     isolation_masks=((204, 0), (12, 0)),
     mim_m2m3_plate=(75, 0),
+    passive_top_gap_nm=3700,
     res_marker=(110, 5),
     cap_marker=(75, 0),
 )
@@ -147,10 +157,12 @@ SKY = Tech(
     520,
     2100,
     ("sky130_fd_pr__nfet_01v8", "sky130_fd_pr__pfet_01v8"),
+    WireModel((125, 18.430, 32.926), (47, 13.292, 36.470), 3410),
     ((67, 20), (67, 44), (95, 20), (89, 44)),
     isolation_masks=(None, (64, 18)),
     # DNW overlap and outside enclosure cover nwell.5/.6 and Magic.
     well_collar_nm=(950, 1100, 500),
+    tap_reach_nm=15000,
     active_guard_nm=700,
     gate_guard_nm=1370,
     resistor_guard_nm=800,
@@ -181,6 +193,7 @@ SG = Tech(
     470,
     1940,
     ("sg13_lv_nmos", "sg13_lv_pmos"),
+    WireModel((88, 18.180, 34.798), (88, 11.994, 31.352), 9000),
     fingers="ng",
     active_guard_nm=670,  # 465 nm dual-via landing + 270 nm ring half-width, M1.b
     gate_guard_nm=1410,
@@ -198,6 +211,7 @@ SG = Tech(
 SG_G2 = replace(SG, isolation_masks=(None, (32, 0)), well_collar_nm=(950, 2400, 400))
 SG_CMOS5L = replace(
     SG,
+    route_model=WireModel((88, 18.180, 35.540), (88, 11.994, 30.657), 9000),
     isolation_restriction=(
         "SG13CMOS5L forbids nBuLay (32/0) under layout rule 3.2. "
         "Use ordinary isolation or select SG13G2 for deep N-well."
@@ -256,6 +270,9 @@ class Array:
         self.devices, self.pins = {}, {}
         self.terminals, self.shared, self.dummies = [], [], []
         self.routes, self.rings = [], []
+        self.launches = defaultdict(dict)
+        self.signal_shapes = defaultdict(list)
+        self.signal_cuts = defaultdict(list)
         self.vias = Counter()
         self.length = defaultdict(Counter)
 
@@ -264,11 +281,15 @@ class Array:
             return self.cell.shapes(self.layout.layer(*layer)).insert(shape)
 
     def pad(self, layer, x, y, dx, dy):
-        self.put(layer, db.Box(x - dx, y - dy, x + dx, y + dy))
+        return self.put(layer, db.Box(x - dx, y - dy, x + dx, y + dy))
 
     def wire(self, net, level, x, y, end, half=230):
         vertical = level % 2 == 1
         x2, y2 = (x, end) if vertical else (end, y)
+        # A short Metal3 via-to-via jog can be smaller than SKY met3.6
+        # even with both enclosures present. Keep 0.25 µm² on the grid.
+        if level == 3 and self.t.local and abs(end - y) < 65:
+            half = max(half, 250)
         shape = self.put(
             self.t.metals[level],
             db.Box(
@@ -278,6 +299,7 @@ class Array:
                 max(y, y2) + half,
             ),
         )
+        self.signal_shapes[net].append((level, shape))
         self.routes.append(dict(net=net, layer=level, start_nm=[x, y], end_nm=[x2, y2]))
         self.length[net][level] += abs(x2 - x) + abs(y2 - y)
         return self.routes[-1], shape
@@ -288,10 +310,17 @@ class Array:
         delta = 0 if single else half + 140
         dx, dy = (delta, 0) if horizontal else (0, delta)
         for side in (0,) if single else (-1, 1):
-            self.pad(self.t.vias[level - 1], x + side * dx, y + side * dy, half, half)
+            cut = self.pad(self.t.vias[level - 1], x + side * dx, y + side * dy, half, half)
+            if level >= 2:
+                self.signal_shapes[net].append((0, cut))
+                self.signal_cuts[net].append((x, y, not single))
             self.vias[net] += 1
         for index in (level, level + 1):
-            self.pad(self.t.metals[index], x, y, dx + 230, dy + 230)
+            pad = self.pad(self.t.metals[index], x, y, dx + 230, dy + 230)
+            if level >= 2:
+                self.signal_shapes[net].append((index, pad))
+            elif index == 2:
+                self.launches[net][x, y] = pad.bbox()
 
     def pin(self, net, x, y, direction="INPUT", use="SIGNAL", half=400):
         box = db.Box(x - half, y - 400, x + half, y + 400)
@@ -456,8 +485,13 @@ class Array:
                 # GF180 CO.4 and IHP Cnt.a: flare only at the contact. Keep the
                 # channel under poly at the requested W for extraction.
                 self.pad(self.t.active, px, y, 200, active_half)
-                self.pad(self.t.implants[int(inst["kind"] == "pmos")], px, y,
-                         200 + self.t.enclosure, active_half + self.t.enclosure)
+                self.pad(
+                    self.t.implants[int(inst["kind"] == "pmos")],
+                    px,
+                    y,
+                    200 + self.t.enclosure,
+                    active_half + self.t.enclosure,
+                )
             self.pad(self.t.metals[1], px, y, 220, m * 500 + min(220, active_half))
             if self.t.local:
                 self.pad(self.t.local[0], px, y, 190, m * 500 + 190)
@@ -485,21 +519,226 @@ class Array:
             self.join(bulk, 1, x + side * dx, y, single=True)
             self.wire(bulk, 2, x + side * dx, y, edge)
             self.join(bulk, 1, edge, y, single=True)
-        middle = y - gy // 2 if down else y + gy // 2
+        gate_y = y - gy if down else y + gy
+
+        def strap(half, end):
+            # The midpoint of an odd number of manufacturing steps is
+            # off-grid. Derive both edges directly from the two contacts.
+            self.put(self.t.metals[1], db.Box(x - half, min(y, gate_y) - end, x + half, max(y, gate_y) + end))
+
         # Overlap the native M1 gate contact without extending a wide
         # strap into the local ring's long-run spacing (IHP M1.e).
         if edge is None and dx >= 800:
             # For long channels use a T strap. A solid plate over the
             # whole gate can trigger wide-metal spacing to the ring.
             self.pad(self.t.metals[1], x, y, dx + 220, 220)
-            self.pad(self.t.metals[1], x, middle, 200, gy // 2 + 170)
+            strap(200, 170)
             return
         end = 170 if edge is None or self.deep else 200
+        if edge is None and self.t.slot_outer_tap:
+            # Flush with the 400 nm lateral guard feed to avoid an M1.b notch.
+            # A narrow dummy can leave a sub-minimum slit between the
+            # two same-net M1 diffusion stripes. Fill only that slit.
+            stripe = max(0, (nm(w) // 2 - 240) // 500) * 500 + 220
+            self.pad(self.t.metals[1], x, y, dx + 220, stripe if 2 * dx - 440 < 180 else 200)
         if edge is None and self.t.local:
             # Flush the SKY130 dummy strap with both 440 nm M1 contacts.
             # A recessed edge leaves a met1.2 notch at the body-ring feed.
             end = 220
-        self.pad(self.t.metals[1], x, middle, dx + 220, gy // 2 + end)
+        strap(dx + 220, end)
+
+
+def _check_isolation(spec, profile, tech, deep):
+    """Reject deep wells and separate bodies where the process has no mask for them."""
+    if not tech.isolation_masks:
+        ground = next(
+            (n.upper() for n in spec["metrics"]["ports"] if n.upper() in profile.conventions["ground_names"]),
+            None,
+        )
+        independent = any(
+            d["kind"] == "nmos" and len(d["nodes"]) == 4 and ground and d["nodes"][3].upper() != ground
+            for d in spec["devices"]
+        )
+        if deep or independent:
+            raise IsolationUnavailable(tech.isolation_restriction or "Missing deep N-well mask")
+
+
+def _mos_channels(spec, sizes, profile, tech, outdir):
+    """One generated gLayout channel per distinct MOS kind, width and length."""
+    from mg.device_generator import mos_channel
+
+    channels, primitives = {}, []
+    for dev in spec["devices"]:
+        if dev["name"] not in sizes:
+            continue
+        w, length, _ = sizes[dev["name"]]
+        key = dev["kind"], nm(w), nm(length)
+        if key not in channels:
+            loc = outdir / "mos_pcells" / str(len(primitives))
+            channels[key], evidence = mos_channel(profile, tech, *key, loc)
+            primitives.append(dict(evidence, source=str(loc.relative_to(outdir) / "primitive.gds")))
+    return channels, primitives
+
+
+def _trial_array(a, hybrid, **changes):
+    """Empty array for another placement of the same devices, with changed options."""
+    trial = Array(a.t, a.cell.name)
+    trial.hybrid = dict(hybrid, **changes)
+    trial.channels, trial.deep, trial.domains = a.channels, a.deep, a.domains
+    return trial
+
+
+def _unrotated_if_smaller(a, info, hybrid, place):
+    """Keep passives in their native orientation when the finished outline is smaller.
+
+    The beam search can discard the all-native solution before routing, so this
+    compares complete outlines, including tracks, guards and substrate escapes.
+    """
+    from mg.outline import outline_cost
+
+    native = _trial_array(a, hybrid, rotate_passives=False)
+    control = place(native)
+    trial = dict(
+        native_um2=control[0][0] * control[0][1] / 1e6,
+        adaptive_um2=info[0][0] * info[0][1] / 1e6,
+    )
+    if outline_cost(control[0]) <= outline_cost(info[0]):
+        a, info = native, control
+    return a, info, trial
+
+
+def _refolded_if_smaller(a, info, hybrid, place):
+    """Fold the rows the other way to compare actual routed areas.
+
+    The first cost estimate lacks final route, guard and bridge spans, so real
+    rows are tried before any macro access space is reserved.
+    """
+    from mg.outline import outline_cost
+
+    tall = info[0][0] < info[0][1]
+    trial = _trial_array(a, hybrid, ratio=2 if tall else 0.5, coalesce_levels=tall)
+    try:
+        folded = place(trial)
+    except ValueError:
+        return a, info
+    return (trial, folded) if folded and outline_cost(folded[0]) < outline_cost(info[0]) else (a, info)
+
+
+def _extend_input_landings(a, extensions, pairs):
+    """Widen the input pins of a differential pair by the requested lengths."""
+    nets = {p[k] for p in pairs for k in ("p", "n")}
+    if not set(extensions) <= nets:
+        raise ValueError("Input landing needs a dedicated differential pair")
+    if hasattr(a, "floorplan"):
+        a.floorplan["input_landing_nm"] = extensions
+    else:
+        # Add area on the existing vertical signal, never a free-ended
+        # stub. Probe the resulting coupling through the checked PEX loop.
+        for net, extra in extensions.items():
+            _, _, pin = a.pins[net]
+            c = pin.center()
+            half = 400 + extra
+            if not any(
+                r["net"] == net
+                and r["layer"] == 3
+                and r["start_nm"][0] == c.x
+                and min(r["start_nm"][1], r["end_nm"][1]) <= c.y - half
+                and max(r["start_nm"][1], r["end_nm"][1]) >= c.y + half
+                for r in a.routes
+            ):
+                raise ValueError("Balanced pin pad exceeds the routed trunk")
+            a.pad(a.t.metals[3], c.x, c.y, 400 + extra // 100 * 20, half)
+
+
+def _source_dummies(a):
+    """Name the fully shorted MOS of the source netlist, apart from the placer's dummies."""
+    # Count user-specified, fully shorted MOS independently of the extra
+    # dummies inserted by the placer. Netgen compares both sets explicitly.
+    tied = {
+        uid.split("[", 1)[0]
+        for uid, dev in a.devices.items()
+        if dev.get("kind") in ("nmos", "pmos")
+        and not dev.get("dummy")
+        and set(dev.get("terminals", {})) == {"D", "G", "S", "B"}
+        and len(set(dev["terminals"].values())) == 1
+    }
+    if tied:
+        return dict(source_dummy_mos=sorted(tied))
+    return {}
+
+
+def _add_hybrid_metrics(metrics, a, spec, hybrid, matching, profile, primitives, packing, access):
+    """Add centroid, generator and floorplan evidence of a Hybrid layout."""
+    from mg.centroid import annotate
+    from mg.hybrid import electrical_levels
+
+    annotate(hybrid["plans"], matching)
+    for bank in hybrid["capacitor_banks"]:
+        if bank["status"] == "NOT AVAILABLE":
+            continue
+        group = next((g for g in matching if set(g["devices"]) == set(bank["members"])), None)
+        if not group or not group["common_centroid"]:
+            raise ValueError("Missing placement for inferred capacitor bank " + bank["common_plate"])
+        group.update(role=bank["role"], common_plate=bank["common_plate"])
+        bank.update(
+            status="PASS",
+            placed_grid=group["grid"],
+            centroids_nm=group["centroids_nm"],
+            rows=group["rows"],
+            cols=group["cols"],
+            filler_units=group["filler_units"],
+            edge_dummies=group["edge_dummies"],
+        )
+    metrics["centroid_groups"] = hybrid["plans"] + hybrid["capacitor_banks"]
+    metrics["placement_style"] = "hybrid"
+    if packing:
+        metrics["packing"] = packing
+    metrics["device_generator"] = dict(
+        mos="mg.glayout_devices.mos",
+        provider="gLayout",
+        sizing="mg.placement_engine.drawn_geometry",
+        channels=primitives,
+        row="unified",
+        passives="ihp_cells" if profile.is_ihp else "passives/fixed_cells",
+    )
+    metrics["floorplan"] = getattr(
+        a,
+        "floorplan",
+        {
+            "strategy": metrics["placement_order"].get("structure", "matched_ota"),
+        },
+    )
+    if hybrid["extensions"]:
+        metrics["floorplan"]["input_landing_nm"] = hybrid["extensions"]
+    rails = {use: n for n, (_, use, _) in a.pins.items()}
+    plan = metrics["floorplan"]
+    if hasattr(a, "column_slots"):
+        plan["channels"] = a.column_slots
+    if a.deep:
+        plan["guard_scope"] = "devices"
+    if plan["strategy"] in ("matched_ota", "complementary_columns", "differential_bank"):
+        plan["power_rails"] = {
+            n: dict(y_nm=box.center().y, use=use, half_width_nm=box.height() // 2)
+            for n, (_, use, box) in a.pins.items()
+            if use in ("POWER", "GROUND")
+        }
+    if access:
+        metrics["composition_access"] = access
+        if "core_rails" in access:
+            plan["power_rails"] = access["core_rails"]
+    plan["weights"] = electrical_levels(spec["devices"], rails.get("POWER"), rails.get("GROUND"))
+
+
+def check_unit_centers(devices, expected):
+    """Fail closed on drift from a manual floorplan, including dummies and fingers."""
+    if set(expected) != set(devices):
+        raise ValueError("unit_centers_nm must cover every physical unit exactly once")
+    for name, device in devices.items():
+        actual = device.get("center_nm")
+        point = expected[name]
+        if (not isinstance(point, list) or len(point) != 2
+                or any(type(x) is not int for x in point) or point != list(actual or ())):
+            raise ValueError(f"{name}: required center {point} nm, generated {actual} nm")
 
 
 def compile_layout(
@@ -532,8 +771,7 @@ def compile_layout(
     sizes = transistor_sizes(spec, tech)
     isolation = hints.get("isolation")
     deep = isolation in ("dnwell", "unified_dnwell")
-    if deep and not tech.isolation_masks:
-        raise ValueError(tech.isolation_restriction or "This adapter does not implement hybrid isolation")
+    _check_isolation(spec, profile, tech, deep)
     if deep and (
         len(sizes) != len(spec["devices"]) or {d["kind"] for d in spec["devices"]} != {"nmos", "pmos"}
     ):
@@ -544,12 +782,14 @@ def compile_layout(
         hybrid["plans"] = plan_centroids(spec, sizes, profile, hybrid)
         reserved = {name for names, _, _ in hybrid["groups"] for name in names}
         hybrid["capacitor_banks"] = [
-            dict(item) for item in spec["metrics"].get("centroid_candidates", [])
+            dict(item)
+            for item in spec["metrics"].get("centroid_candidates", [])
             if item["kind"] == "cap" and not reserved.intersection(item["members"] + item["termination"])
         ]
     ota = recognize(spec, sizes=sizes) if len(sizes) == len(spec["devices"]) else None
     a = Array(tech, cell_name)
     a.hybrid = hybrid
+    a.passive_masks = {}
     from mg.body_domains import required
 
     a.domains = required(spec, profile)
@@ -560,54 +800,78 @@ def compile_layout(
     a.deep = deep
     primitives = []
     if hybrid:
-        from mg.device_generator import mos_channel
+        a.channels, primitives = _mos_channels(spec, sizes, profile, tech, Path(outdir))
 
-        a.channels = {}
-        for dev in spec["devices"]:
-            if dev["name"] not in sizes:
-                continue
-            w, length, _ = sizes[dev["name"]]
-            key = dev["kind"], nm(w), nm(length)
-            if key not in a.channels:
-                loc = Path(outdir) / "mos_pcells" / str(len(primitives))
-                a.channels[key], evidence = mos_channel(profile, tech, *key, loc)
-                primitives.append(dict(evidence, source=str(loc.relative_to(outdir) / "primitive.gds")))
+    def place(array):
+        return route_rows(array, spec, sizes, profile, Path(outdir), delta, order)
+
     if (
         ota
         and not a.domains
         and not isinstance(order, list)
-        and not (hybrid and hybrid["mos_groups"])
+        and not hybrid
         and not ota.cascodes
         and ota.tail["size"][2] == 1
         and all(d["size"][2] == 2 for d in (*ota.inputs, *ota.mirror))
     ):
         info = route_ota(a, ota, delta)
     else:
-        info = route_rows(a, spec, sizes, profile, Path(outdir), delta, order)
+        info = place(a)
+    rotation_trial = None
+    if hybrid and hybrid.get("resistor_orientation") != "prefer_R90" and getattr(a, "rotation_considered", False):
+        a, info, rotation_trial = _unrotated_if_smaller(a, info, hybrid, place)
+    original = info[0]
+    if (
+        hybrid
+        and not hybrid.get("core_access")
+        and not a.domains
+        and not isinstance(order, list)
+        and max(original) > 2 * min(original)  # try a fold, keep only real area gains
+    ):
+        a, info = _refolded_if_smaller(a, info, hybrid, place)
     dims, roles, matching, pairs = info
+    from mg.direct_routes import shorten
+
+    adaptive = hints.get("routing_style") == "adaptive_hv"
+    point_routes = shorten(a, pairs, adaptive=adaptive)
+    if getattr(a, "floorplan", {}).get("fitted_spines") and "composition_pins" not in hints:
+        from mg.vertical_tracks import trim_outline
+
+        dims = trim_outline(a, dims, matching)
     if hybrid and hybrid["extensions"]:
-        nets = {p[k] for p in pairs for k in ("p", "n")}
-        if not set(hybrid["extensions"]) <= nets:
-            raise ValueError("Input landing needs a dedicated differential pair")
-        if hasattr(a, "floorplan"):
-            a.floorplan["input_landing_nm"] = hybrid["extensions"]
-        else:
-            # Add area on the existing vertical signal, never a free-ended
-            # stub. Probe the resulting coupling through the checked PEX loop.
-            for net, extra in hybrid["extensions"].items():
-                _, _, pin = a.pins[net]
-                c = pin.center()
-                half = 400 + extra
-                if not any(
-                    r["net"] == net
-                    and r["layer"] == 3
-                    and r["start_nm"][0] == c.x
-                    and min(r["start_nm"][1], r["end_nm"][1]) <= c.y - half
-                    and max(r["start_nm"][1], r["end_nm"][1]) >= c.y + half
-                    for r in a.routes
-                ):
-                    raise ValueError("Balanced pin pad exceeds the routed trunk")
-                a.pad(tech.metals[3], c.x, c.y, 400 + extra // 100 * 20, half)
+        _extend_input_landings(a, hybrid["extensions"], pairs)
+    if hybrid and "composition_pins" not in hints:
+        from mg.slot_compaction import compact
+
+        dims = compact(a, dims, matching, pairs, point_routes)
+    packing = None
+    if (
+        hybrid
+        and hints.get("compact_placement", adaptive)
+        and order == "connectivity"
+        and not a.domains
+        and not deep
+        and not hybrid.get("core_access")
+        and not hybrid["extensions"]
+        and not {"composition_pins", "target_aspect_ratio", "rf_macros"} & hints.keys()
+        and getattr(a, "floorplan", {}).get("strategy") == "weighted_channels"
+        and not a.floorplan.get("power_banks")
+        and 1 < len(sizes) <= 256
+    ):
+        from mg.compact_placement import choose
+
+        if not hasattr(a, "passive_masks"):
+            a.passive_masks = {}
+        winner, packing = choose(
+            (a, dims, roles, matching, pairs, point_routes),
+            spec,
+            sizes,
+            profile,
+            Path(outdir),
+            delta,
+            order,
+        )
+        a, dims, roles, matching, pairs, point_routes = winner
     if a.deep:
         from mg.hybrid_isolation import enclose
 
@@ -621,9 +885,28 @@ def compile_layout(
         dims, access = add_access(
             a, dims, matching, hints["composition_pins"], isolation_metrics if a.deep else None
         )
+    bridges = []
+    if hybrid and "antenna_jump_layers" in hints:
+        from mg.antenna import jump
+
+        bridges = jump(a, spec, sizes, hints["antenna_jump_layers"])
+    routed_size = tuple(dims)
     size = [v / 1000 for v in dims]
     metrics = dict(
-        routing_style="unified",
+        aspect_ratio=size[0] / size[1],
+        outline=dict(
+            initial_nm=original,
+            routed_nm=routed_size,
+            final_nm=dims,
+            reserved_nm=[n - old for n, old in zip(dims, routed_size)],
+            scope="internal" if hybrid and hybrid.get("core_access") else "macro",
+        ),
+        antenna_jumps=bridges,
+        passive_area_trial=rotation_trial,
+        passive_rotations={k: d["rotation_deg"] for k, d in a.devices.items() if d.get("rotation_deg")},
+        routing_style="adaptive_hv" if adaptive else "unified",
+        point_routes=point_routes,
+        route_choices=a.route_choices,
         placement_order=getattr(a, "ordering", {"method": "matched_ota"}),
         topology="five_transistor" if roles[0] == "tail" else "functional_rows",
         width_um=size[0],
@@ -638,83 +921,22 @@ def compile_layout(
         diff_pairs=pairs,
         route_length_um={f"Metal{i}": sum(v[i] for v in a.length.values()) / 1000 for i in range(1, 5)},
     )
-    # Count user-specified, fully shorted MOS independently of the extra
-    # dummies inserted by the placer. Netgen compares both sets explicitly.
-    tied = {
-        uid.split("[", 1)[0]
-        for uid, dev in a.devices.items()
-        if dev.get("kind") in ("nmos", "pmos")
-        and not dev.get("dummy")
-        and set(dev.get("terminals", {})) == {"D", "G", "S", "B"}
-        and len(set(dev["terminals"].values())) == 1
-    }
-    if tied:
-        metrics["source_dummy_mos"] = sorted(tied)
+    metrics.update(_source_dummies(a))
     if a.domains:
-        metrics["isolation"] = dict(requested=isolation or "auto", effective="body_domains",
-                                    contains_dnwell=bool(a.islands), islands=a.islands,
-                                    substrate=next(n for n, (_, use, _) in a.pins.items() if use == "GROUND"))
+        metrics["isolation"] = dict(
+            requested=isolation or "auto",
+            effective="body_domains",
+            contains_dnwell=bool(a.islands),
+            islands=a.islands,
+            substrate=next(n for n, (_, use, _) in a.pins.items() if use == "GROUND"),
+        )
     elif isolation:
         metrics["isolation"] = dict(
             requested=isolation,
             **(isolation_metrics if a.deep else dict(effective="auto", contains_dnwell=False)),
         )
     if hybrid:
-        from mg.hybrid import electrical_levels
-
-        from mg.centroid import annotate
-
-        annotate(hybrid["plans"], matching)
-        for bank in hybrid["capacitor_banks"]:
-            if bank["status"] == "NOT AVAILABLE":
-                continue
-            group = next((g for g in matching if set(g["devices"]) == set(bank["members"])), None)
-            if not group or not group["common_centroid"]:
-                raise ValueError("Missing placement for inferred capacitor bank " + bank["common_plate"])
-            group.update(role=bank["role"], common_plate=bank["common_plate"])
-            bank.update(
-                status="PASS",
-                placed_grid=group["grid"],
-                centroids_nm=group["centroids_nm"],
-                rows=group["rows"],
-                cols=group["cols"],
-                filler_units=group["filler_units"],
-                edge_dummies=group["edge_dummies"],
-            )
-        metrics["centroid_groups"] = hybrid["plans"] + hybrid["capacitor_banks"]
-        metrics["placement_style"] = "hybrid"
-        metrics["device_generator"] = dict(
-            mos="mg.device_generator.pcell",
-            sizing="mg.placement_engine.drawn_geometry",
-            channels=primitives,
-            row="unified",
-            passives="ihp_cells" if profile.is_ihp else "passives/fixed_cells",
-        )
-        metrics["aspect_ratio"] = size[0] / size[1]
-        metrics["floorplan"] = getattr(
-            a,
-            "floorplan",
-            {
-                "strategy": metrics["placement_order"].get("structure", "matched_ota"),
-            },
-        )
-        if hybrid["extensions"]:
-            metrics["floorplan"]["input_landing_nm"] = hybrid["extensions"]
-        rails = {use: n for n, (_, use, _) in a.pins.items()}
-        plan = metrics["floorplan"]
-        if a.deep:
-            plan["guard_scope"] = "devices"
-        if plan["strategy"] in ("matched_ota", "complementary_columns", "differential_bank"):
-            plan["power_rails"] = {
-                n: dict(y_nm=box.center().y, use=use, half_width_nm=box.height() // 2)
-                for n, (_, use, box) in a.pins.items()
-                if use in ("POWER", "GROUND")
-            }
-        if access:
-            metrics["composition_access"] = access
-            if "core_rails" in access:
-                plan["power_rails"] = access["core_rails"]
-        plan["weights"] = electrical_levels(spec["devices"], rails.get("POWER"), rails.get("GROUND"))
+        _add_hybrid_metrics(metrics, a, spec, hybrid, matching, profile, primitives, packing, access)
     from mg.resistor_matching import write_reference
 
     replacement = write_reference(text, matching, outdir, profile)
@@ -731,6 +953,9 @@ def compile_layout(
                 if g.get("role") == "matched_resistor"
             ],
         )
+    if "unit_centers_nm" in hints:
+        check_unit_centers(a.devices, hints["unit_centers_nm"])
+        metrics["locked_unit_count"] = len(a.devices)
     snap = dict(
         backend="unified",
         pdk=profile.name,
@@ -1092,7 +1317,8 @@ def route_rows(a, spec, sizes, profile, folder, delta, order="source"):
         (n for n in ports.values() if n.upper() in profile.conventions["ground_names"]),
         None,
     )
-    if not vss:
+    floating_cap = not vss and len(spec["devices"]) == 1 and spec["devices"][0]["kind"] == "cap"
+    if not vss and not floating_cap:
         raise ValueError("Functional rows require a ground pin")
     groups = defaultdict(list)
     extras = []
@@ -1132,9 +1358,10 @@ def route_rows(a, spec, sizes, profile, folder, delta, order="source"):
     if set(ports.values()) - set(nets) - {vdd, vss}:
         raise ValueError("Unconnected signal pin")
     if a.domains:
-        if extras:
-            raise ValueError("Separate body domains currently require a MOS-only core")
+        if any(d["kind"] not in ("res", "cap") for d in extras):
+            raise ValueError("Independent MOS bodies support only R/C peripheral devices")
         from mg.hybrid import draw
+
         return draw(a, groups, extras, profile, folder, ports, pins, vdd, vss, delta)
     if order == "connectivity" and not extras and vdd and not (a.hybrid and a.hybrid["mos_groups"]):
         from mg.unified_groups import (
@@ -1182,7 +1409,7 @@ def route_rows(a, spec, sizes, profile, folder, delta, order="source"):
         # the grounded screen continuous from the input to the output.
         a.ordering["structure"] = "ground_shield"
         a.floorplan = dict(strategy="ground_shield", track_order=nets)
-    elif a.hybrid:
+    elif a.hybrid and not floating_cap:
         from mg.hybrid import draw
 
         return draw(a, groups, extras, profile, folder, ports, pins, vdd, vss, delta)
@@ -1252,7 +1479,10 @@ def route_rows(a, spec, sizes, profile, folder, delta, order="source"):
         x = passive_bank(a, extras, profile, folder, x + 3500, max(tracks.values()), drop)
     width = x + 5500
     height = max(pt + 2600, a.cell.bbox().top + 2200)
-    a.ring(vss, db.Box(650, 650, width - 650, height - 650), perimeter=True)
+    if floating_cap:
+        a.ordering["structure"] = "floating_capacitor"
+    else:
+        a.ring(vss, db.Box(650, 650, width - 650, height - 650), perimeter=True)
     for j, net in enumerate((vss, vdd)):
         if not net:
             continue
@@ -1275,6 +1505,8 @@ def route_rows(a, spec, sizes, profile, folder, delta, order="source"):
             direction = "INPUT" if pins[net] == {"G"} else "INOUT" if "S" in pins[net] else "OUTPUT"
             if net == passive_input:
                 direction = "INPUT"
+            if floating_cap:
+                direction = "INOUT"
             px = 1700 if direction == "INPUT" else width - 1700
             a.pin(net, px, y, direction)
             drops[net].append((px, y))
@@ -1307,12 +1539,24 @@ def route_rows(a, spec, sizes, profile, folder, delta, order="source"):
     return (width, height), roles, matching, []
 
 
-def passive_bank(a, extras, profile, folder, x, base, drop, *, first=0):
+def passive_bank(a, extras, profile, folder, x, base, drop, *, first=0, rotate=False, masks=None):
     """Reserve one side of the routing channel for native R/C and PNP.
     The footprint and terminal access vary, the M3 drop policy is common.
     """
     for i, inst in enumerate(extras, first):
-        if profile.is_ihp:
+        if rotate and inst["kind"] not in ("res", "cap"):
+            raise ValueError("Only native R/C tiles may rotate")
+        # A bank may contain hundreds of repeated IHP units. Generate each
+        # distinct PCell once per candidate. Rotate copies of the regions,
+        # preserving terminal remapping and per-instance connectivity.
+        mask_key = i
+        if profile.is_ihp and inst["kind"] in ("res", "cap"):
+            from mg.ihp_cells import dimensions
+
+            mask_key = (profile.name, inst["kind"], inst["model"].lower(), *dimensions(inst)[:2])
+        if masks is not None and mask_key in masks:
+            shapes, ports = masks[mask_key]
+        elif profile.is_ihp:
             from mg.ihp_cells import build, dimensions
 
             w, length, _ = dimensions(inst)
@@ -1340,6 +1584,13 @@ def passive_bank(a, extras, profile, folder, x, base, drop, *, first=0):
                     ports[key] = (2, ex, py)
         else:
             shapes, ports = native_device(inst, profile, a.t)
+        if masks is not None and inst["kind"] in ("res", "cap"):
+            masks[mask_key] = masks[i] = shapes, ports
+        if rotate:
+            # Rotate the actual PCell, including body taps and markers. Never
+            # exchange model W/L. Rebuild the local escape on its preferred axis.
+            shapes = {k: region.transformed(db.Trans.R90) for k, region in shapes.items()}
+            ports = {k: (layer, -py, px) for k, (layer, px, py) in ports.items()}
         box = db.Box()
         for region in shapes.values():
             box += region.bbox()
@@ -1365,6 +1616,7 @@ def passive_bank(a, extras, profile, folder, x, base, drop, *, first=0):
             kind=kind,
             model=inst["model"],
             row=2,
+            rotation_deg=90 if rotate else 0,
             x=bounds.left / 1000,
             y=bounds.bottom / 1000,
             w=bounds.width() / 1000,
@@ -1385,18 +1637,42 @@ def passive_bank(a, extras, profile, folder, x, base, drop, *, first=0):
             a.terminals.append((uid + "." + term, n, layer, px, py))
             if kind == "cap" and profile.is_ihp:
                 a.pad(a.t.metals[2], px, py, 220, 220)
-            if kind == "bjt" and profile.is_ihp and term == "B":
+            if rotate and kind == "cap":
+                # Stacked contacts line up after R90. Fan out on M2 before
+                # rising onto distinct M3 columns outside the plate footprint.
+                if a.t is GF:
+                    a.join(n, 2, px, py, single=True)
+                gap = 1900 if a.t is SKY else 1100
+                ex = bounds.left - gap if j == 0 else bounds.right + gap
+                a.wire(n, 2, px, py, ex)
+                drop(n, ex, py, 2)
+            elif rotate and profile.is_ihp and term == "BN":
+                # The substrate contact is just below the low poly end in
+                # R0. After R90 give it a separate, outboard vertical lane.
+                ex = bounds.right + 950
+                a.wire(n, 2, px, py, ex)
+                drop(n, ex, py, 2)
+            elif kind == "bjt" and profile.is_ihp and term == "B":
                 a.wire(n, 2, px, py, px - 850, 180)
                 drop(n, px - 850, py, 2)
             elif kind == "res" and not profile.is_ihp:
                 a.join(n, 1, px, py, single=True)
-                ex = px + (-1100 if j == 0 else 1100)
+                left = px < bounds.center().x if rotate else j == 0
+                ex = px + (-1100 if left else 1100)
                 a.wire(n, 2, px, py, ex)
                 drop(n, ex, py, 2)
             elif kind == "bjt" and not profile.is_ihp:
                 if layer == 1:
                     a.join(n, 1, px, py, single=True)
                 ex = [bounds.left - 1100, bounds.right + 1100, px][j]
+                # When C, B and E lie on one horizontal line the inner
+                # contact must leave vertically. Never cross it on M2.
+                if (
+                    len(set(inst["nodes"][:3])) == 3
+                    and max(pt[2] for pt in ports.values()) - min(pt[2] for pt in ports.values()) < 300
+                ):
+                    contacts = sorted(tx + pt[1] for pt in ports.values())
+                    ex = {contacts[0]: bounds.left - 1100, contacts[-1]: bounds.right + 1100}.get(px, px)
                 if j < 2 and inst["nodes"][0] == inst["nodes"][1]:
                     ex = bounds.right + 1100 if tx + ports["E"][1] < px else bounds.left - 1100
                 if j == 1 and inst["nodes"][0] == inst["nodes"][1] and abs(py - ty - ports["C"][2]) < 300:
@@ -1412,11 +1688,11 @@ def passive_bank(a, extras, profile, folder, x, base, drop, *, first=0):
 
 
 def native_device(inst, profile, tech):
-    import glayout
     from mg import passives
     from mg.fixed_cells import build_fixed_device
+    from mg.glayout_devices import mapped_pdk
 
-    getattr(glayout, profile.glayout_pdk).activate()
+    mapped_pdk(profile).activate()
     kind, model, p = inst["kind"], inst["model"], inst["params"]
     if kind in ("res", "cap"):
         prefix = "" if tech is SKY else ("r_" if kind == "res" else "c_")
@@ -1436,7 +1712,7 @@ def native_device(inst, profile, tech):
         if tech is GF and stack not in ("m4m5", "m2m3"):
             raise ValueError("Unsupported MIM option for unified routing")
         c = (
-            passives.mim_cap(w, stack=stack, length=length)
+            passives.mim_cap(w, stack=stack, length=length, antenna_relief=inst.get("antenna_relief", False))
             if tech is GF
             else passives.sky130_mim_cap(profile, model, w, length)
         )

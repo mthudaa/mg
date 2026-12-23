@@ -226,20 +226,12 @@ GF180 sanity checks: ota_5t area -9.4%; strongarm area -29.9% (8 of 8 routable).
 
 ## Floorplan aspect ratio
 
-Every selectable candidate must have a floorplan width/height between
-`--aspect-ratio-min` (default 0.5) and `--aspect-ratio-max` (default 2.0),
-measured on the routed layout (the macro outline when a macro is configured).
-Proposals whose slot bounding box falls far outside the window (beyond a
-1.25x slack for routing margins) are dropped before routing. The baseline is
-exempt and stays the fallback; when it lies outside the window the result
-carries the warning `ASPECT_BASELINE_OUT_OF_RANGE`. The envelope reports
-`aspect_ratio`, `baseline_aspect_ratio` and `aspect_ratio_range`. All results
-recorded before this check already lay inside 0.5-2.0.
-Evidence (`outputs/audit-fix/aspect/`): GF180 strongarm area -29.9% at
-1.19 (unchanged); sky130A rc_filter area -18.8% at 1.17 (unchanged); sky130A
-cmirror 2.00 (inside); sky130A ota_5t with a 0.8-1.25 window rejected an
-835 um2 layout at 0.795 and selected 982 um2 at 0.94 (-4.7%, baseline 0.64
-flagged).
+MG records width divided by height without requiring an aspect window.
+The outline follows the routed geometry and required manufacturing clearance.
+For a constrained search in DesignContext, specify one or both of
+`--aspect-ratio-min` and `--aspect-ratio-max` explicitly. The baseline
+remains available as a fallback. A Hybrid `target_aspect_ratio` is a soft
+preference and may be any finite positive number.
 
 ## Resistor rotation under area objectives
 

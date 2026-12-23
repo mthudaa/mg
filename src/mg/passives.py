@@ -185,7 +185,9 @@ CAP_MIN_SIZE = 5.00  # width *mimcap 5000 (MIMTM.8a)
 
 _M4_SUR = 0.60  # surround *mimcap m4 600  (MIMTM.3)
 _MIM_KEEPOUT = 1.20  # mim_bottom_plate_space: unrelated m4 must clear 1.2
-_VIA_SUR = 0.39  # surround mimcc mimcap 390
+# MIMTM.4 requires 390 nm after both plate and via edges are snapped.
+# Reserve one 10 nm step for odd plate dimensions and placement rounding.
+_VIA_SUR = 0.40
 # V4.1: via4 is a fixed 0.26 um cut. The 0.28 used before came from
 # `width mimcapc/m5 280` in the Magic techfile, which is the *metal* width,
 # not the cut size — a misreading worth 200 violations per capacitor.
@@ -199,7 +201,9 @@ _M5_MIN_W = 0.44  # width *m5 440 (MT.1)
 _PAD = 0.60  # landing pad for the via stack down to met3
 
 
-def mim_cap(size: float = 5.0, stack: str = "m4m5", *, length=None) -> gf.Component:
+def mim_cap(
+    size: float = 5.0, stack: str = "m4m5", *, length=None, antenna_relief=False, via_pitch=None
+) -> gf.Component:
     """A MIM capacitor of the requested stack.
 
     ``stack="m4m5"`` (default, unchanged) is described below;
@@ -218,6 +222,18 @@ def mim_cap(size: float = 5.0, stack: str = "m4m5", *, length=None) -> gf.Compon
     trips MIMTM.1/MIMTM.3 no matter how careful it is, so it is given met3
     pads placed outside the keep-out instead.
     """
+    if via_pitch is not None:
+        import math
+
+        if (
+            stack != "m4m5"
+            or not antenna_relief
+            or type(via_pitch) not in (int, float)
+            or not math.isfinite(via_pitch)
+            or via_pitch < _VIA_SIZE + _VIA_SPACE
+            or abs(via_pitch * 100 - round(via_pitch * 100)) > 1e-7
+        ):
+            raise ValueError("Via4 relief pitch requires M4/M5, at least 0.76 um and a 10 nm pitch grid")
     if stack == "m2m3":
         if length is not None and length != size:
             raise ValueError("rectangular M2/M3 MIM is unsupported")
@@ -242,10 +258,14 @@ def mim_cap(size: float = 5.0, stack: str = "m4m5", *, length=None) -> gf.Compon
     plate(CAPDEF, _CAPDEF_G)  # device marker
 
     # ── VIA4 array on the top plate, kept _VIA_SUR inside its edge ──
-    pitch = _VIA_SIZE + _VIA_SPACE
+    # GF180 ANT.16_i_ANT.12 limits connected Via4 area. A coarser,
+    # centred cut array reduces that area without changing the plates.
+    # This is an explicit trade-off against series resistance.
+    space = via_pitch - _VIA_SIZE if via_pitch is not None else (0.62 if antenna_relief else _VIA_SPACE)
+    pitch = _VIA_SIZE + space
 
     def centers(edge):
-        count = max(1, int((edge - 2 * _VIA_SUR + _VIA_SPACE) // pitch))
+        count = max(1, int((edge - 2 * _VIA_SUR + space) // pitch))
         return [(i - (count - 1) / 2) * pitch for i in range(count)]
 
     for x in centers(size):
@@ -279,6 +299,10 @@ def mim_cap(size: float = 5.0, stack: str = "m4m5", *, length=None) -> gf.Compon
     _add_ports(c, "n", n_pad, _PAD, MET3)
 
     suffix = "" if length == size else f"x{length:g}"
+    if antenna_relief:
+        suffix += "_ar"
+        if via_pitch is not None:
+            suffix += str(round(via_pitch * 100))
     c.name = f"mg_cap_mim_{size:g}{suffix}".replace(".", "p")
     return c
 

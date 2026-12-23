@@ -1,7 +1,9 @@
 """Explicit flattening of parameterized PDK subcircuits. Never execute SPICE control statements."""
 
 import ast
+import hashlib
 import math
+from pathlib import Path
 import operator
 import re
 
@@ -16,6 +18,58 @@ _OP = {
     ast.Mult: operator.mul,
     ast.Div: operator.truediv,
 }
+
+
+def read_hierarchy(source, *, snapshots=None):
+    """Resolve local schematic files only, without delegating includes to SPICE."""
+    from mg.output_paths import _contained_path, _reject_secrets
+
+    source = Path(source).expanduser()
+    if ".." in source.parts:
+        raise ValueError("Parent traversal is not allowed in schematic paths")
+    source = source.absolute()
+    _reject_secrets(source.resolve())
+    root = source.resolve().parent
+    files = {}
+    remaining = 16 * 1024 * 1024
+
+    def read(path, stack):
+        nonlocal remaining
+        _reject_secrets(path)
+        if path.is_symlink():
+            raise ValueError("Symbolic links are not supported in schematic includes")
+        path = _contained_path(root, path)
+        if path in stack or len(stack) >= 32:
+            raise ValueError(f"Cyclic or excessive schematic includes at {path.name}")
+        if not path.is_file() or path.suffix.lower() not in {".spice", ".sp", ".spi", ".ckt", ".cir", ".inc"}:
+            raise ValueError(f"Missing or unsupported SPICE file {path.name}")
+        if path.stat().st_size > remaining:
+            raise ValueError("Combined schematic sources exceed 16 MiB")
+        data = path.read_bytes()
+        remaining -= len(data)
+        relative = path.relative_to(root).as_posix()
+        fingerprint = hashlib.sha256(data).hexdigest()
+        if files.setdefault(relative, fingerprint) != fingerprint:
+            raise ValueError(f"Schematic changed while reading {relative}")
+        if snapshots is not None:
+            snapshots[relative] = data
+        lines = []
+        for raw in data.decode("utf-8-sig").splitlines():
+            if not re.match(r"^\s*\.inc(?:lude)?\b", raw, re.I):
+                lines.append(raw)
+                continue
+            match = re.fullmatch(
+                r"""\s*\.inc(?:lude)?\s+(?:"([^"]+)"|'([^']+)'|([^\s'";$]+))\s*(?:[;$].*)?""", raw, re.I
+            )
+            if not match:
+                raise ValueError(f"Invalid include statement in {path.name}")
+            child = Path(next(token for token in match.groups() if token))
+            if child.is_absolute() or ".." in child.parts or "\\" in str(child):
+                raise ValueError("Only relative schematic includes below the source directory are allowed")
+            lines.append(read(path.parent / child, (*stack, path)))
+        return "\n".join(lines)
+
+    return read(source, ()), files
 
 
 def evaluate(expression, scope):
@@ -71,6 +125,7 @@ def flatten(
     micron_input=False,
     fingers=None,
     kinds=None,
+    hierarchy=None,
 ):
     """Expand the selected design, preserving leaf connectivity and instance origins.
 
@@ -126,8 +181,9 @@ def flatten(
             raise ValueError("unsupported statement or misplaced directive: " + op)
     top = top.lower()
     if top == "auto" and top not in cells:
-        children = {args[-1] for _, _, instances in cells.values()
-                    for args, _ in instances if args[0].startswith("x")}
+        children = {
+            args[-1] for _, _, instances in cells.values() for args, _ in instances if args[0].startswith("x")
+        }
         roots = cells.keys() - children
         if len(roots) != 1:
             raise ValueError("Expected one top-level subcircuit. Specify --top explicitly.")
@@ -150,6 +206,17 @@ def flatten(
         for name, expr in defaults.items():
             scope[name] = overrides[name] if name in overrides else numeric(expr, scope)
         mapping = dict(zip(pins, actual))
+        if hierarchy is not None:
+            record = dict(
+                cell=cell,
+                path="/".join(path),
+                pins=mapping,
+                parameters=scope,
+                ports=headers[cell][1:],
+                children=[],
+                leaves=[],
+            )
+            hierarchy.append(record)
         seen = set()
         for args, params in instances:
             budget -= 1
@@ -164,12 +231,14 @@ def flatten(
             if not inst.startswith("x") and model in cells:
                 raise ValueError("subcircuit calls require an X instance")
             if model in cells:
+                if hierarchy is not None:
+                    record["children"].append(dict(instance=inst, path="/".join([*path, inst]), nodes=nodes))
                 expand(model, nets, values, stack + [cell], path + [inst])
             elif model in models or model in aliases:
                 model = models[aliases.get(model, model).lower()]
                 if not inst.startswith("x"):
                     allowed = {"m": ("nmos", "pmos"), "q": ("bjt",), "r": ("res",), "c": ("cap",)}
-                    if not kinds or kinds[model] not in allowed[inst[0]]:
+                    if not kinds or kinds.get(model) not in allowed[inst[0]]:
                         raise ValueError(f"{inst} incompatible with physical device {model}")
                     if inst.startswith("m") and len(nodes) != 4:
                         raise ValueError(f"{inst} requires four MOS terminals")
@@ -194,6 +263,10 @@ def flatten(
                     else:
                         tokens.append(f"{key}={value:.14g}")
                 output.append(" ".join(tokens))
+                if hierarchy is not None:
+                    record["leaves"].append(
+                        dict(instance=leaf, nodes=nodes, model=model, params=tokens[2 + len(nets) :])
+                    )
             else:
                 raise ValueError("unknown model or subcircuit " + model)
 
@@ -203,7 +276,7 @@ def flatten(
     return "\n".join([*output, ".ends", ""]), origins
 
 
-def for_profile(text, top, profile, model_map=None, units="native"):
+def for_profile(text, top, profile, model_map=None, units="native", *, components=None, hierarchy=None):
     """Lower a local hierarchy into the validated physical SPICE dialect."""
     if units not in ("native", "si", "um"):
         raise ValueError("spice_units must be native, si or um")
@@ -224,10 +297,19 @@ def for_profile(text, top, profile, model_map=None, units="native"):
         for key, spec in profile.devices.items()
         if spec.kind in ("nmos", "pmos")
     }
+    models = list(profile.devices)
+    if components is not None:
+        from mg.component_library import _catalogue
+
+        generated = _catalogue(components)
+        if generated.keys() & {name.lower() for name in models}:
+            raise ValueError("Generated components cannot override PDK models")
+        models.extend(generated)
     return flatten(
         text,
         top,
-        profile.devices,
+        models,
+        hierarchy=hierarchy,
         aliases=aliases,
         micron_output=micron_output,
         micron_input=units == "um" or (units == "native" and micron_output),

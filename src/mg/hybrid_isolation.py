@@ -96,13 +96,19 @@ def translate_array(a, matches, dx, dy):
     """Translate geometry and the placement and routing evidence together."""
     a.cell.transform(db.Trans(dx, dy))
 
+    return remap_coordinates(a, matches, dx, lambda y: y + dy)
+
+
+def remap_coordinates(a, matches, dx, move_y):
+    """Keep the physical snapshot aligned with translated or compacted geometry."""
+
     def move(values):
-        return [v + (dy if i % 2 else dx) for i, v in enumerate(values)]
+        return [move_y(v) if i % 2 else v + dx for i, v in enumerate(values)]
 
     for d in a.devices.values():
         d["center_nm"] = move(d["center_nm"])
         d["x"] += dx / 1000
-        d["y"] += dy / 1000
+        d["y"] = move_y(round(d["y"] * 1000)) / 1000
     for r in a.rings:
         r["bounds_nm"] = move(r["bounds_nm"])
         if "device_bounds_nm" in r:
@@ -121,21 +127,24 @@ def translate_array(a, matches, dx, dy):
         for key in ("start_nm", "end_nm"):
             r[key] = move(r[key])
     for n, (direction, use, box) in a.pins.items():
-        a.pins[n] = (direction, use, box.moved(dx, dy))
-    a.terminals = [(uid, n, layer, x + dx, y + dy) for uid, n, layer, x, y in a.terminals]
+        a.pins[n] = (direction, use, box.moved(dx, move_y(box.bottom) - box.bottom))
+    a.terminals = [(uid, n, layer, x + dx, move_y(y)) for uid, n, layer, x, y in a.terminals]
     if hasattr(a, "ordering") and "axis_nm" in a.ordering:
         a.ordering["axis_nm"] += dx
+    for slot in getattr(a, "column_slots", ()):
+        slot["unit_y_nm"] = [move_y(y) for y in slot["unit_y_nm"]]
+        slot["tracks_nm"] = {n: move_y(y) for n, y in slot["tracks_nm"].items()}
     if hasattr(a, "floorplan"):
         for rail in a.floorplan.get("power_rails", {}).values():
-            rail["y_nm"] += dy
+            rail["y_nm"] = move_y(rail["y_nm"])
         for row, y in a.floorplan.get("bridges_nm", {}).items():
-            a.floorplan["bridges_nm"][row] = y + dy
-        for channel in a.floorplan["channels"]:
+            a.floorplan["bridges_nm"][row] = move_y(y)
+        for channel in a.floorplan.get("channels", ()):
             if "unit_y_nm" in channel:
-                channel["unit_y_nm"] = [y + dy for y in channel["unit_y_nm"]]
+                channel["unit_y_nm"] = [move_y(y) for y in channel["unit_y_nm"]]
             for n in channel["tracks_nm"]:
-                channel["tracks_nm"][n] += dy
-        for side in a.floorplan["spines_nm"].values():
+                channel["tracks_nm"][n] = move_y(channel["tracks_nm"][n])
+        for side in a.floorplan.get("spines_nm", {}).values():
             for n in side:
                 side[n] += dx
     return move

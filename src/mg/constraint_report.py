@@ -74,10 +74,12 @@ def symmetry_report(snap, hints, boxes, grid_um: float) -> List[Dict[str, Any]]:
     for p in auto:
         if tuple(sorted(p)) not in seen:
             pairs.append((p, "auto"))
+    # Pairs placed side by side have an axis each, given relative to one origin.
+    own = (snap.get("symmetry") or {}).get("axes") or {}
     mids = []
     for (a, b), _src in pairs:
         if a in devs and b in devs and "x" in devs[a] and "x" in devs[b]:
-            mids.append((_center(devs[a])[0] + _center(devs[b])[0]) / 2.0)
+            mids.append((_center(devs[a])[0] + _center(devs[b])[0]) / 2.0 - own.get(f"{a}/{b}", 0.0))
     axis = snap.get("symmetry_axis_um")
     if axis is None:
         axis = sum(mids) / len(mids) if mids else 0.0
@@ -88,14 +90,15 @@ def symmetry_report(snap, hints, boxes, grid_um: float) -> List[Dict[str, Any]]:
             out.append({"pair": [a, b], "source": src, "met": False, "reason": "device not placed"})
             continue
         (xa, ya), (xb, yb) = _center(da), _center(db)
-        ex, ey = abs((xa + xb) / 2.0 - axis), abs(ya - yb)
+        pair_axis = axis + own.get(f"{a}/{b}", 0.0)
+        ex, ey = abs((xa + xb) / 2.0 - pair_axis), abs(ya - yb)
         na, nb = _count_inside(boxes, da), _count_inside(boxes, db)
         met = ex <= grid_um and ey <= grid_um and na > 0 and nb > 0
         out.append(
             {
                 "pair": [a, b],
                 "source": src,
-                "axis_um": round(axis, 4),
+                "axis_um": round(pair_axis, 4),
                 "axis_err_um": round(ex, 4),
                 "dy_um": round(ey, 4),
                 "gds_polygons": {a: na, b: nb},

@@ -1,4 +1,5 @@
 """Macro configuration and interface contracts, independent of EDA executables."""
+from copy import deepcopy
 import math
 import pytest
 
@@ -11,7 +12,7 @@ RC = '.subckt rc vin vout vss\nXR1 vin vout vss ppolyf_u r_width=1u r_length=2u\
 
 def test_defaults_and_roundtrip():
     c = MacroConfig.from_dict(None)
-    assert c.enabled and c.guardring == 'dnwell'
+    assert c.enabled and c.guardring == 'ordinary'
     assert MacroConfig.from_dict(c.as_dict()) == c
 
 
@@ -168,6 +169,7 @@ def test_automatic_pin_uses_other_free_slots_around_fixed_pin():
     {'pins': ['a', 'a'], 'edge': 'W'},
     {'pins': ['a', 'z'], 'edge': 'middle'},
     {'pins': ['a', 'z'], 'edge': 'W', 'symmetric': 'yes'},
+    {'pins': ['a', 'z'], 'edge': 'W', 'ordered': 'no'},
 ])
 def test_invalid_pin_groups_rejected(group):
     with pytest.raises(MacroConfigError):
@@ -217,6 +219,33 @@ def test_symmetric_group_rejects_contradictory_fixed_offsets():
                                             'z': {'offset': 20, 'width': 3, 'height': 3}}})
     with pytest.raises(MacroConfigError, match='symmetr'):
         plan_pins(ctx, config)
+
+
+@pytest.mark.parametrize('edge, axis', [('N', 0), ('W', 1)])
+def test_only_an_unordered_group_follows_its_placed_terminals(edge, axis):
+    """Pins that stand against the order of their devices make the two routes cross."""
+    def order(a, z, pins=None, **group):
+        ctx = context()
+        for name, along in (('a', a), ('z', z)):
+            x, y = (along, 5) if axis == 0 else (5, along)
+            ctx.net_to_access[name] = [PinAccessPoint('D', name, name, 'met3', x, y, 0)]
+        aside = {'vdd': {'edge': 'W'}, 'vss': {'edge': 'E'}} if edge == 'N' else {}  # as differential_pins
+        config = {'groups': [{'pins': ['a', 'z'], 'edge': edge, 'symmetric': True, **group}],
+                  'pins': {**aside, **(pins or {})}}
+        before = deepcopy(config)
+        rects = {p['name']: p['rect'] for p in plan_pins(ctx, config)}
+        assert config == before
+        centers = {name: sum(rects[name][axis::2]) / 2 for name in ('a', 'z')}
+        assert sum(centers.values()) == pytest.approx(20)  # mirrored about the middle of the edge
+        return sorted(centers, key=centers.get)
+
+    assert order(0, 10, ordered=False) == ['a', 'z']
+    assert order(10, 0, ordered=False) == ['z', 'a']
+    # The terminals of a common-centroid pair coincide: nothing to follow.
+    assert order(5, 5, ordered=False) == order(5.1, 5, ordered=False) == ['a', 'z']
+    # A listed order and a requested position are requests.
+    assert order(10, 0) == order(10, 0, ordered=True) == ['a', 'z']
+    assert order(10, 0, {'a': {'offset': 10}}, ordered=False) == ['a', 'z']
 
 
 def test_wrapper_adds_only_implicit_poly_substrate_terminals():

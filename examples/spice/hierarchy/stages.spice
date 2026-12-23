@@ -1,0 +1,5 @@
+.include "inverter.inc"
+.subckt pair a b VDD VSS params: unit=1u
+Xi a mid VDD VSS inv w0=unit
+Xo mid b VDD VSS inv w0={unit*2}
+.ends pair

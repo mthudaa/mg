@@ -223,7 +223,7 @@ background jobs.
 | `mg measure ldo` | Screen a regulator (LDO) over corners x supplies x temperatures x loads: VOUT, dropout, quiescent current, line and load regulation, loop gain and phase margin (Tian two-injection break at the feedback resistor), load-step over/undershoot and settling |
 | `mg spec check` | Evaluate metrics against a specification; PASS only if every required spec is met |
 | `mg layout generate` | SPICE -> GDS with the analog placer and DRC-aware router, then Magic + KLayout DRC, netgen LVS and PEX |
-| `mg layout optimize` | RC-first placement search with rerouting, verified full RC feedback, with optional area objectives on gf180mcuD and sky130A |
+| `mg layout optimize` | RC-first placement search with rerouting, verified full RC feedback, or verified area optimization |
 | `mg layout edit` | Edit placement slots in um without reflow |
 | `mg layout plan` | Compile-only placement: validate the hints, generate devices and place them (no routing, no DRC/LVS/PEX) |
 | `mg layout view` | Text view of a generated layout: ASCII floorplan, device boxes, rows, per-device nets and routing failures, in the coordinates hints use |

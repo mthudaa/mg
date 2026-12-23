@@ -273,7 +273,9 @@ def check_spacing(ctx, stage: str = "routing") -> List[DRCViolation]:
                 netj, bj, lj = items[j]
                 if neti == netj:
                     continue
-                if bi.inflate(sp).overlaps(bj):
+                # Exact grid spacing can differ by a floating-point ULP
+                # (e.g. 15.2 - 13.3 - 1.5 vs 0.4 um on SKY130).
+                if bi.inflate(sp - 1e-9).overlaps(bj):
                     out.append(
                         DRCViolation(
                             rule=f"{layer.upper()}_SPACING",

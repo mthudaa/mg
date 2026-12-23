@@ -132,9 +132,14 @@ def descale_netlist(text: str):
     PDK's mismatch lives in the device *subcircuit*, in an expression that
     sees the raw ``w`` and ``l``. It reads 400 as 400 metres, the
     1/sqrt(W*L) term vanishes, and every Monte Carlo sample comes back
-    identical. Multiplying each geometric parameter by the scale (areas by
-    its square), exactly as ngspice would, and dropping the option gives the
-    same circuit with dimensions the mismatch model can use.
+    identical. Here each length is multiplied by the scale and each area by
+    its square, and the option is dropped.
+
+    Magic also writes the junction counts with a unit suffix: ``ad``/``as`` as
+    counts x 1e-12 and ``pd``/``ps`` as counts x 1e-6. ngspice does not undo
+    that and loses the junction capacitance. A value below one is such a
+    count, and is restored first. New MG extractions have no scale option;
+    this function is for archived netlists.
 
     Only MOS instances are rewritten. A scaled netlist with any other device
     is refused rather than half-converted.
@@ -174,9 +179,15 @@ def descale_netlist(text: str):
                 key, val = t.split("=", 1)
                 k = key.lower()
                 if k in _LENGTHS:
-                    val = f"{_spice_number(val) * scale:.6g}"
+                    count = _spice_number(val)
+                    if k in ("pd", "ps") and count < 1:
+                        count *= 1e6
+                    val = f"{count * scale:.6g}"
                 elif k in _AREAS:
-                    val = f"{_spice_number(val) * scale * scale:.6g}"
+                    count = _spice_number(val)
+                    if count < 1:
+                        count *= 1e12
+                    val = f"{count * scale * scale:.6g}"
                 elif k not in _UNITLESS:
                     raise NotImplementedError(
                         f"descale_netlist: {tok[0]} has parameter {key!r}; its scaling is not known"

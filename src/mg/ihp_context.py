@@ -64,28 +64,13 @@ class SG13Technology:
     def __init__(self, profile):
         self.name = profile.name
         self.profile = profile
-        self.masks = {
-            "via1": (19, 0),
-            "via2": (29, 0),
-            "via3": (49, 0),
-            "active_diff": (1, 0),
-            "active_tap": (1, 0),
-            "poly": (5, 0),
-            "nwell": (31, 0),
-            "p+s/d": (14, 0),
-            "mcon": (6, 0),
-        }
-        for i in range(1, 5):
-            key = f"met{i}"
-            layer = profile.layer_gds(key)
-            self.masks[key] = layer
-            self.masks[key + "_pin"] = (layer[0], 2)
-            self.masks[key + "_label"] = (layer[0], 25)
+        from mg.glayout_devices import sg13_layers, sg13_mapped_pdk
+
+        self.masks = sg13_layers(profile)
+        self.mapped = sg13_mapped_pdk(profile.name)
 
     def activate(self):
-        from gdsfactory.pdk import Pdk
-
-        Pdk(name=self.name, layers=self.masks).activate()
+        self.mapped.activate()
 
     def get_glayer(self, key):
         return self.masks[key]
@@ -154,106 +139,11 @@ class SG13Technology:
             rect(c, self.masks[cut.name], 0, 0, 0.095, 0.095)
         return c
 
-    def device(self, dev, dummy):
-        if not dev.is_mos:
-            return self.passive(dev)
-        from mg.placement_engine import drawn_geometry
-
-        _, count, rows = drawn_geometry(dev)
-        if rows != 1:
-            raise ValueError("SG13 device exceeds the single row folding limit")
-        if "_hv_" in dev.model.lower():
-            if dummy or count != 1:
-                raise ValueError("Use native SG13 routing for high-voltage arrays")
-            return self.passive(dev)
-        return self.mos_row(dev, ["A"] * count, dummy, single=True)
-
-    def mos_row(self, dev, sequence, dummy, single=False):
-        from gdsfactory import Component
-        from mg.matching.layout import _add_rect_ports
-
-        c = Component()
-        w, length = dev.finger_width, dev.length
-        if min(w, length) <= 0 or w < 0.3 or length < 0.13 or "_lv_" not in dev.model.lower():
-            raise ValueError("SG13 context arrays require nominal-voltage MOS")
-        h = w / 2
-        dx = length / 2 + 0.28
-        pitch = round(length + 1.5, 3)
-        labels = sorted(set(sequence))
-        items = [None] + list(sequence) + [None] if dummy else list(sequence)
-        end = pitch * (len(items) - 1) / 2
-        outer = end + dx + 1.6
-        top = h + 1.95 + 0.85 * len(labels)
-        bottom = -h - 1.4 - 1.7 * len(labels)
-        pmos = dev.kind == "pmos"
-        if pmos:
-            rect(c, (31, 0), 0, (top + bottom) / 2, outer + 0.85, (top - bottom) / 2 + 0.85)
-        # Four sides form one strongly contacted body ring for the row.
-        for layer, half in [((1, 0), 0.26), ((8, 0), 0.27)] + ([] if pmos else [((14, 0), 0.44)]):
-            for side in (-outer, outer):
-                rect(c, layer, side, (top + bottom) / 2, half, (top - bottom) / 2 + half)
-            for y in (top, bottom):
-                rect(c, layer, 0, y, outer + half, half)
-        for side in (-outer, outer):
-            for j in range(int((top - bottom - 0.4) / 0.5)):
-                rect(c, (6, 0), side, bottom + 0.5 + j * 0.5, 0.08, 0.08)
-        for y in (top, bottom):
-            for j in range(int((outer * 2 - 0.4) / 0.5)):
-                rect(c, (6, 0), -outer + 0.5 + j * 0.5, y, 0.08, 0.08)
-        for name, x, y, angle in (
-            ("W", -outer, 0, 180),
-            ("E", outer, 0, 0),
-            ("N", 0, top, 90),
-            ("S", 0, bottom, 270),
-        ):
-            prefix = "tie" if single else "welltie"
-            c.add_port(
-                name=f"{prefix}_{name}_top_met_{name}",
-                center=(x, y),
-                width=0.5,
-                orientation=angle,
-                layer=(8, 0),
-            )
-        for i, label in enumerate(items):
-            x = pitch * i - end
-            rect(c, (1, 0), x, 0, dx + 0.22, h)
-            if pmos:
-                rect(c, (14, 0), x, 0, dx + 0.40, h + 0.18)
-            rect(c, (5, 0), x, 0, length / 2, h + 0.35)
-            gy = h + 0.73
-            rect(c, (5, 0), x, h + 0.47, length / 2, 0.30)
-            rect(c, (5, 0), x, gy, max(0.24, length / 2), 0.23)
-            rect(c, (6, 0), x, gy, 0.08, 0.08)
-            rect(c, (8, 0), x, gy, 0.2, 0.2)
-            for x0 in (x - dx, x + dx):
-                m = max(0, int((h - 0.17) / 0.44))
-                for j in range(-m, m + 1):
-                    rect(c, (6, 0), x0, j * 0.44, 0.08, 0.08)
-                rect(c, (8, 0), x0, 0, 0.16, m * 0.44 + 0.16)
-            if label is None:
-                rect(c, (8, 0), x, gy / 2, dx + 0.16, gy / 2 + 0.18)
-                rect(c, (8, 0), x, (top + gy) / 2, 0.16, (top - gy) / 2 + 0.15)
-                continue
-            k = labels.index(label)
-            for px, y, yd in (
-                (x, gy, h + 1.45 + k * 0.85),
-                (x - dx, 0, -h - 0.7 - k * 1.7),
-                (x + dx, 0, -h - 1.55 - k * 1.7),
-            ):
-                rect(c, (8, 0), px, (y + yd) / 2, 0.16, abs(y - yd) / 2 + 0.16)
-                rect(c, (19, 0), px, yd, 0.095, 0.095)
-        span = (len(sequence) - 1) * pitch / 2 + dx + 0.35
-        for k, label in enumerate(labels):
-            prefix = "multiplier_0" if single else label
-            for term, y in (
-                ("gate", h + 1.45 + k * 0.85),
-                ("drain", -h - 0.7 - k * 1.7),
-                ("source", -h - 1.55 - k * 1.7),
-            ):
-                rect(c, (10, 0), 0, y, span, 0.21)
-                _add_rect_ports(c, prefix + "_" + term, -span, span, y, 0.42, (10, 0))
-        c.info.update(unit_pitch=pitch, dummy_gates=2 * int(dummy), sequence=list(sequence), labels=labels)
-        return c
+    @staticmethod
+    def fold_columns(total, length):
+        """Prefer complete, equal rows with a short device-local M2 bus."""
+        limit = max(1, int(20 / (length + 1.5)))
+        return next(n for n in range(min(total, limit), 0, -1) if total % n == 0)
 
     def passive(self, dev):
         from gdsfactory import Component
@@ -285,6 +175,8 @@ class SG13Technology:
                     if sh.is_text():
                         c.add_label(sh.text.string, (sh.text.x / 1000, sh.text.y / 1000), layer=layer)
         keys = {"R1": "p", "R2": "n", "C1": "p", "C2": "n", "BN": "body"}
+        if dev.kind == "bjt":
+            keys["BN"] = "bn"
         if dev.is_mos:
             keys.update(D="multiplier_0_drain", G="multiplier_0_gate", S="multiplier_0_source", B="body")
         for term, (_, _, y, x) in prim.access.items():

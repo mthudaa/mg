@@ -181,7 +181,8 @@ def _generate(args, ctx):
         else:
             from mg.netlist_check import validate_layout_netlist
 
-            pins = validate_layout_netlist(path.read_text(), profile)["metrics"]["ports"]
+            spec = validate_layout_netlist(path.read_text(), profile)
+            pins = spec["metrics"]["ports"]
             default = {
                 "pins": {
                     n: {"edge": {"VDD": "W", "VSS": "E"}[n.upper()]}
@@ -192,6 +193,21 @@ def _generate(args, ctx):
             from mg.agent.handlers.layout import differential_pins
 
             default = differential_pins(pins) or default
+            if profile.is_ihp and all(d["kind"] in ("nmos", "pmos") for d in spec["devices"]):
+                # Only infer unambiguous gate-only and complementary drain ports.
+                for pin in pins:
+                    if pin in default["pins"]:
+                        continue
+                    roles = {
+                        (d["kind"], i)
+                        for d in spec["devices"]
+                        for i, net in enumerate(d["nodes"])
+                        if net.lower() == pin.lower()
+                    }
+                    if roles and all(i == 1 for _, i in roles):
+                        default["pins"][pin] = {"direction": "input"}
+                    elif roles == {("nmos", 0), ("pmos", 0)}:
+                        default["pins"][pin] = {"direction": "output"}
             if profile.name == "sky130A" or profile.is_ihp:
                 default["guardring"] = "ordinary"
             else:

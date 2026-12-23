@@ -488,6 +488,41 @@ def measure_vref(
 # ── amplifier ─────────────────────────────────────────────────────────
 
 
+def _trim_input(probe, target, limit_uv):
+    """Bracket the measured DC offset. Never assume the amplifier's polarity."""
+    samples = []
+
+    def sample(trim):
+        value = probe(trim, len(samples))
+        if not math.isfinite(value):
+            raise ValueError("Invalid DC output during input trim")
+        samples.append(dict(trim_uv=trim, vout_dc_v=value))
+        return value - target
+
+    error = sample(0.0)
+    if abs(error) <= 0.001:
+        return samples
+    for bound in (limit_uv, -limit_uv):
+        other = sample(bound)
+        if abs(other) <= 0.001:
+            return samples
+        if error * other < 0:
+            break
+    else:
+        raise ValueError("Output target not bracketed within the differential trim limit")
+    start = 0.0
+    for _ in range(24):
+        mid = (start + bound) / 2
+        residual = sample(mid)
+        if abs(residual) <= 0.001:
+            return samples
+        if residual * error < 0:
+            bound = mid
+        else:
+            start = mid
+    raise ValueError("Input trim failed to converge within 1 mV of the requested output")
+
+
 def measure_ota(
     netlist: str,
     *,
@@ -503,6 +538,9 @@ def measure_ota(
     workdir: Optional[str] = None,
     timeout: Optional[float] = None,
     confirm_op: bool = True,
+    temp: Optional[float] = None,
+    target_vout: Optional[float] = None,
+    trim_limit_uv: Optional[float] = None,
 ) -> Dict[str, Any]:
     """DC gain, -3 dB bandwidth, unity-gain frequency, phase margin, supply current."""
     if timeout is None:
@@ -527,10 +565,13 @@ def measure_ota(
     sources[inp] = vcm
     if inn:
         sources[inn] = vcm
+    if temp is not None and (type(temp) not in (int, float) or not math.isfinite(temp) or temp <= -273.15):
+        raise ValueError("Temperature must be finite and above absolute zero")
     tb = Testbench(
         netlist,
         cell,
         pdk=prof.name,
+        temp=temp,
         corner=corner or prof.default_corner,
         supplies=supplies,
         sources=sources,
@@ -541,6 +582,31 @@ def measure_ota(
         extra_lines=(".options reltol=1e-6 abstol=1e-14 vntol=1e-8",),
     )
     tb.validate_stimulus()
+    samples = None
+    if target_vout is not None or trim_limit_uv is not None:
+        if not inn or inp.casefold() == inn.casefold():
+            raise ValueError("Trim requires two distinct differential inputs")
+        if not all(type(v) in (int, float) and math.isfinite(v) for v in (target_vout, trim_limit_uv)):
+            raise ValueError("Provide finite target_vout and trim_limit_uv together")
+        if not min(supplies.values()) < target_vout < vdd or trim_limit_uv <= 0:
+            raise ValueError("Output target must be inside the supply rails and trim limit positive")
+        if trim_limit_uv * 0.5e-6 > min(vdd - vcm, vcm - min(supplies.values())):
+            raise ValueError("Differential input trim would exceed the supply rails")
+
+        def probe(trim, index):
+            tb.sources[inp] = vcm + trim * 0.5e-6
+            tb.sources[inn] = vcm - trim * 0.5e-6
+            check = tb.run(
+                ["op", f'echo "mg_op = $&v({out})"'],
+                analysis="op",
+                workdir=os.path.join(workdir, f"trim_{index:02}"),
+            )
+            values = _echoed(check.stdout).get("op", [])
+            if not values:
+                raise ValueError("Missing DC output during input trim")
+            return values[0]
+
+        samples = _trim_input(probe, target_vout, trim_limit_uv)
     r = tb.run(
         ["op", f"echo \"mg_op = $&v({out}) $&i(Vsupply0)\""],
         analysis="op",
@@ -556,6 +622,12 @@ def measure_ota(
     else:
         m["op_confirmed"] = False
         warnings_ota.append("missing or invalid operating point")
+    if samples:
+        if "vout_dc_v" not in m or abs(m["vout_dc_v"] - target_vout) > 0.001:
+            raise ValueError("Repeat DC operating point failed the 1 mV trim tolerance")
+        m.update(trim_uv=samples[-1]["trim_uv"], target_vout=target_vout, trim_limit_uv=trim_limit_uv,
+                 untrimmed_vout_dc_v=samples[0]["vout_dc_v"], trim_samples=samples,
+                 output_error_mv=1000 * (m["vout_dc_v"] - target_vout))
     ra = tb.ac(1, 1e10, points=20, ac_node=inp)
     if ra.ok and ra.x and ra.x[-1] >= 9.99e9:
         mag = ra.get(out)
@@ -611,6 +683,7 @@ def measure_ota(
             "supplies": supplies,
             "cl": cl,
             "corner": tb.corner,
+            **({"temp": temp} if temp is not None else {}),
         },
         "warnings": warnings_ota,
     }
@@ -1270,6 +1343,110 @@ def _ldo_dynamic_status(dyn, dgrid_all, load_list, dynamic, loop, step, lmin, lm
     }
 
 
+def _find_sample(samples, corner, vdd, temp, load):
+    """The confirmed sample at one exact condition, or None."""
+    want = (corner, vdd, temp, load)
+    return next((s for s in samples if (s["corner"], s["vdd"], s["temp"], s["load_a"]) == want), None)
+
+
+def _select_loop_break(netlist, cell, roles, sub_ports, loop_break, warnings):
+    """Choose the feedback resistor and insert the probe. Returns (netlist, break) or (None, None)."""
+    vout = roles["vout"]
+    if loop_break:
+        candidates = [loop_break]
+    else:
+        exclude = [roles["vdd"], roles["vss"], roles["vref"]]
+        exclude += [roles[k] for k in LDO_OPTIONAL_ROLES if roles.get(k)]
+        candidates = find_loop_breaks(netlist, cell, roles.get("sense", vout), exclude)
+    if not candidates and roles.get("sense"):
+        candidates = kelvin_loop_break(netlist, cell, roles["sense"])
+    if len(candidates) == 1:
+        net = candidates[0].get("net") or vout
+        return insert_loop_break(netlist, cell, candidates[0]["element"], net, sub_ports)
+    found = f"{len(candidates)} feedback-sense resistors" if candidates else "no feedback-sense resistor was"
+    warnings.append(
+        f"loop gain not measured: {found} found on VOUT"
+        "; pass loop_break={'element': '<resistor>', 'net': '<net>'}"
+    )
+    return None, None
+
+
+def _complex_signal(result, name):
+    return [complex(re_, im) for re_, im in zip(result.signals[f"{name}.re"], result.signals[f"{name}.im"])]
+
+
+def _measure_loop_gain(bench, brk, cond, samples, load_list, vout, fstart, fstop, workdir, warnings):
+    """Tian two-injection loop gain at each load, only where the AC bias matches a confirmed point."""
+    control = []
+    for k, load in enumerate(load_list):
+        control += [
+            f"alter Iisrc0 dc={_num(-load)}",
+            "op",
+            f"echo \"mg_lop{k} = $&v({vout})\"",
+            f"alter {brk['vsource']} ac=1",
+            f"alter {brk['isource']} ac=0",
+            f"ac dec 20 {fstart:g} {fstop:g}",
+            f"wrdata lgv{k}.dat v({brk['probe_a']}) v({brk['probe_b']})",
+            f"alter {brk['vsource']} ac=0",
+            f"alter {brk['isource']} ac=1",
+            f"ac dec 20 {fstart:g} {fstop:g}",
+            f"wrdata lgi{k}.dat {brk['ibranch']}",
+        ]
+    run = bench.run(control, analysis="ldo_loop", workdir=workdir)
+    levels = _echoed(run.stdout)
+    results = []
+    for k, load in enumerate(load_list):
+        point = {**cond, "load_a": load}
+        ref = _find_sample(samples, cond["corner"], cond["vdd"], cond["temp"], load)
+        got = (levels.get(f"lop{k}") or [None])[0]
+        if ref is None or got is None or abs(got - ref["vout_v"]) > 0.01:
+            warnings.append(
+                f"[{_fmt_cond(point)}] loop gain not reported: the AC operating point "
+                f"(VOUT = {got}) does not match the confirmed point "
+                f"({ref['vout_v'] if ref else 'none'}); LOOP_OP_MISMATCH"
+            )
+            continue
+        res_v = SimResultT(analysis="ac", x_name="frequency")
+        res_i = SimResultT(analysis="ac", x_name="frequency")
+        _parse_wrdata(res_v, os.path.join(run.workdir, f"lgv{k}.dat"), "frequency", ["a", "b"], True)
+        _parse_wrdata(res_i, os.path.join(run.workdir, f"lgi{k}.dat"), "frequency", ["ia"], True)
+        if not res_v.x or not res_i.x or len(res_v.x) != len(res_i.x):
+            warnings.append(f"[{_fmt_cond(point)}] loop gain produced no data — see {workdir}/input.spice")
+            continue
+        gain = tian_loop_gain(
+            _complex_signal(res_v, "a"), _complex_signal(res_v, "b"), _complex_signal(res_i, "ia")
+        )
+        summary = loop_summary(res_v.x, gain)
+        warnings.extend(f"[{_fmt_cond(point)}] {note}" for note in summary.pop("notes"))
+        results.append({**point, **summary})
+    return results
+
+
+def _measure_load_step(bench, pulse, cond, ref, vout, settle_tol, warnings):
+    """Load-step response, or None when it did not start from the confirmed point."""
+    stop = pulse["td"] + pulse["tr"] + pulse["pw"] + pulse["tf"] + pulse["pw"]
+    run = bench.tran(f"{max(stop / 6000, 1e-9):.3g}", f"{stop:g}")
+    if not (run.ok and run.x):
+        warnings.append(f"[{_fmt_cond(cond)}] the load-step transient produced no data")
+        return None
+    response = ldo_step_metrics(run.x, run.get(vout), **pulse, tol=settle_tol)
+    before = response.get("vout_pre_v")
+    if ref is None or before is None or abs(before - ref["vout_v"]) > 0.01:
+        warnings.append(
+            f"[{_fmt_cond(cond)}] load step not reported: the "
+            f"transient starts from VOUT = {before}, "
+            f"not the confirmed point; STEP_OP_MISMATCH"
+        )
+        return None
+    if not response["settled"]:
+        warnings.append(
+            f"[{_fmt_cond(cond)}] the load-step response did not "
+            f"settle within the {pulse['pw'] * 1e6:g} us windows; "
+            f"settle_us not reported (raise step_window)"
+        )
+    return {**cond, **response}
+
+
 def measure_ldo(
     netlist: str,
     *,
@@ -1416,189 +1593,73 @@ def measure_ldo(
 
     # 3. rows and aggregates (per corner and overall)
     rows = _rows(valid, lmin)
-    nominal = next(
-        (
-            s
-            for s in valid
-            if s["corner"] == (prof.default_corner if prof.default_corner in corner_list else corner_list[0])
-            and s["vdd"] == nominal_vdd
-            and s["temp"] == nominal_t
-            and s["load_a"] == lmin
-        ),
-        None,
-    )
+    nominal_corner = prof.default_corner if prof.default_corner in corner_list else corner_list[0]
+    nominal = _find_sample(valid, nominal_corner, nominal_vdd, nominal_t, lmin)
 
     # 4. dynamic analyses: loop gain and load step at the dynamic conditions
     dyn: Dict[str, List[Dict[str, Any]]] = {"loop": [], "step": []}
-    brk = None
-    dgrid_all = [
+    dgrid = [
         (c, t_, v)
         for c in corner_list
         for t_ in temp_list
         for v in supply_list
         if dynamic == "all" or (v == nominal_vdd and t_ == nominal_t)
     ]
-    trusted = {(s["corner"], s["temp"], s["vdd"], s["load_a"]): s for s in valid}
+    enabled = dynamic != "none"
+    brk_netlist = brk = None
+    if enabled and loop:
+        brk_netlist, brk = _select_loop_break(netlist, cell, roles, sub_ports, loop_break, warnings)
 
-    def nodeset(corner, temp, vdd):
-        ref = trusted.get((corner, temp, vdd, lmin))
-        return [f".nodeset v({vout})={ref['vout_v']!r}"] if ref else []
+    def record(kind, names, results):
+        for result in results:
+            dyn[kind].append(result)
+            cond = {k: result[k] for k in ("corner", "vdd", "temp", "load_a")}
+            for name in names:
+                if result.get(name) is not None:
+                    rows.setdefault(name, []).append({"value": result[name], "conditions": cond})
 
-    if dynamic != "none" and (loop or step):
-        dgrid = [
-            (c, t_, v)
-            for c in corner_list
-            for t_ in temp_list
-            for v in supply_list
-            if dynamic == "all" or (v == nominal_vdd and t_ == nominal_t)
-        ]
-        if loop:
-            cands = (
-                [loop_break]
-                if loop_break
-                else find_loop_breaks(
-                    netlist,
-                    cell,
-                    roles.get("sense", vout),
-                    [vdd_p, vss_p, vref_p] + [roles[k] for k in LDO_OPTIONAL_ROLES if roles.get(k)],
-                )
+    pulse = dict(td=20e-6, tr=step_tr, pw=step_window, tf=step_tr)
+    for corner, temp, vdd in dgrid if enabled else ():
+        wd = os.path.join(workdir, f"dyn_{corner}_T{temp:g}_V{vdd:g}")
+        cond = {"corner": corner, "vdd": vdd, "temp": temp}
+        ref = _find_sample(valid, corner, vdd, temp, lmin)
+        nodeset = [f".nodeset v({vout})={ref['vout_v']!r}"] if ref else []
+        if brk:
+            bench = tb(corner, temp, vdd, wd, netlist_text=brk_netlist, extra=nodeset)
+            record(
+                "loop",
+                ("loop_gain_db", "ugf_hz", "pm_deg"),
+                _measure_loop_gain(
+                    bench,
+                    brk,
+                    cond,
+                    valid,
+                    load_list,
+                    vout,
+                    fstart,
+                    fstop,
+                    os.path.join(wd, "loop"),
+                    warnings,
+                ),
             )
-            if not cands and roles.get("sense"):
-                cands = kelvin_loop_break(netlist, cell, roles["sense"])
-            if len(cands) == 1:
-                el = cands[0]["element"]
-                net = cands[0].get("net") or vout
-                brk_netlist, brk = insert_loop_break(netlist, cell, el, net, sub_ports)
-            else:
-                warnings.append(
-                    "loop gain not measured: "
-                    + (
-                        "no feedback-sense resistor was found on VOUT"
-                        if not cands
-                        else f"{len(cands)} feedback-sense resistors found on VOUT"
-                    )
-                    + "; pass loop_break={'element': '<resistor>', 'net': '<net>'}"
-                )
-        for corner, temp, vdd in dgrid:
-            wd = os.path.join(workdir, f"dyn_{corner}_T{temp:g}_V{vdd:g}")
-            if loop and brk:
-                t = tb(corner, temp, vdd, wd, netlist_text=brk_netlist, extra=nodeset(corner, temp, vdd))
-                ctrl = []
-                a_p, b_p, i_p = brk["probe_a"], brk["probe_b"], brk["ibranch"]
-                for k, load in enumerate(load_list):
-                    ctrl += [
-                        f"alter Iisrc0 dc={_num(-load)}",
-                        "op",
-                        f"echo \"mg_lop{k} = $&v({vout})\"",
-                        f"alter {brk['vsource']} ac=1",
-                        f"alter {brk['isource']} ac=0",
-                        f"ac dec 20 {fstart:g} {fstop:g}",
-                        f"wrdata lgv{k}.dat v({a_p}) v({b_p})",
-                        f"alter {brk['vsource']} ac=0",
-                        f"alter {brk['isource']} ac=1",
-                        f"ac dec 20 {fstart:g} {fstop:g}",
-                        f"wrdata lgi{k}.dat {i_p}",
-                    ]
-                r = t.run(ctrl, analysis="ldo_loop", workdir=os.path.join(wd, "loop"))
-                lev = _echoed(r.stdout)
-                for k, load in enumerate(load_list):
-                    cond = {"corner": corner, "vdd": vdd, "temp": temp, "load_a": load}
-                    ref = trusted.get((corner, temp, vdd, load))
-                    got = (lev.get(f"lop{k}") or [None])[0]
-                    if ref is None or got is None or abs(got - ref["vout_v"]) > 0.01:
-                        warnings.append(
-                            f"[{_fmt_cond(cond)}] loop gain not reported: the AC operating point "
-                            f"(VOUT = {got}) does not match the confirmed point "
-                            f"({ref['vout_v'] if ref else 'none'}); LOOP_OP_MISMATCH"
-                        )
-                        continue
-                    res_v = SimResultT(analysis="ac", x_name="frequency")
-                    res_i = SimResultT(analysis="ac", x_name="frequency")
-                    _parse_wrdata(
-                        res_v, os.path.join(r.workdir, f"lgv{k}.dat"), "frequency", ["a", "b"], True
-                    )
-                    _parse_wrdata(res_i, os.path.join(r.workdir, f"lgi{k}.dat"), "frequency", ["ia"], True)
-                    if not res_v.x or not res_i.x or len(res_v.x) != len(res_i.x):
-                        warnings.append(
-                            f"[{_fmt_cond(cond)}] loop gain produced no data — see "
-                            f"{os.path.join(wd, 'loop')}/input.spice"
-                        )
-                        continue
+        if step and lmax > lmin:
+            period = 2 * (pulse["td"] + step_tr + step_window + step_tr + step_window)
+            expr = (
+                f"PULSE({_num(-lmin)} {_num(-lmax)} {pulse['td']:g} {step_tr:g} {step_tr:g} "
+                f"{step_window:g} {period:g})"
+            )
+            bench = tb(corner, temp, vdd, os.path.join(wd, "step"), load_expr=expr, extra=nodeset)
+            result = _measure_load_step(
+                bench, pulse, {**cond, "load_a": [lmin, lmax]}, ref, vout, settle_tol, warnings
+            )
+            record("step", ("undershoot_mv", "overshoot_mv", "settle_us"), [result] if result else [])
 
-                    def cx(res, n):
-                        return [
-                            complex(a, b)
-                            for a, b in zip(res.signals[f"{n}.re"], res.signals[f"{n}.im"])  # noqa: E731
-                        ]
-
-                    tg = tian_loop_gain(cx(res_v, "a"), cx(res_v, "b"), cx(res_i, "ia"))
-                    summ = loop_summary(res_v.x, tg)
-                    for note in summ.pop("notes"):
-                        warnings.append(f"[{_fmt_cond(cond)}] {note}")
-                    dyn["loop"].append({**cond, **summ})
-                    for name in ("loop_gain_db", "ugf_hz", "pm_deg"):
-                        if summ[name] is not None:
-                            rows.setdefault(name, []).append({"value": summ[name], "conditions": cond})
-            if step and lmax > lmin:
-                td, tf_ = 20e-6, step_tr
-                pw = step_window
-                stop = td + step_tr + pw + tf_ + step_window
-                expr = f"PULSE({_num(-lmin)} {_num(-lmax)} {td:g} {step_tr:g} {tf_:g} {pw:g} {stop * 2:g})"
-                t = tb(
-                    corner,
-                    temp,
-                    vdd,
-                    os.path.join(wd, "step"),
-                    load_expr=expr,
-                    extra=nodeset(corner, temp, vdd),
-                )
-                rs = t.tran(f"{max(stop / 6000, 1e-9):.3g}", f"{stop:g}")
-                cond = {"corner": corner, "vdd": vdd, "temp": temp, "load_a": [lmin, lmax]}
-                if rs.ok and rs.x:
-                    sm = ldo_step_metrics(
-                        rs.x, rs.get(vout), td=td, tr=step_tr, pw=pw, tf=tf_, tol=settle_tol
-                    )
-                    ref = trusted.get((corner, temp, vdd, lmin))
-                    if (
-                        ref is None
-                        or sm.get("vout_pre_v") is None
-                        or abs(sm["vout_pre_v"] - ref["vout_v"]) > 0.01
-                    ):
-                        warnings.append(
-                            f"[{_fmt_cond(cond)}] load step not reported: the "
-                            f"transient starts from VOUT = {sm.get('vout_pre_v')}, "
-                            f"not the confirmed point; STEP_OP_MISMATCH"
-                        )
-                        continue
-                    if not sm["settled"]:
-                        warnings.append(
-                            f"[{_fmt_cond(cond)}] the load-step response did not "
-                            f"settle within the {step_window * 1e6:g} us windows; "
-                            f"settle_us not reported (raise step_window)"
-                        )
-                    dyn["step"].append({**cond, **sm})
-                    for name in ("undershoot_mv", "overshoot_mv", "settle_us"):
-                        if sm.get(name) is not None:
-                            rows.setdefault(name, []).append({"value": sm[name], "conditions": cond})
-                else:
-                    warnings.append(f"[{_fmt_cond(cond)}] the load-step transient produced no data")
-
-    dynamic_status = _ldo_dynamic_status(dyn, dgrid_all, load_list, dynamic, loop, step, lmin, lmax)
+    dynamic_status = _ldo_dynamic_status(dyn, dgrid, load_list, dynamic, loop, step, lmin, lmax)
     metrics, worst = ldo_aggregate(rows, nominal)
     per_corner: Dict[str, Dict[str, Any]] = {}
     for c in corner_list:
         crow = {k: [r_ for r_ in v if r_["conditions"].get("corner") == c] for k, v in rows.items()}
-        cnom = next(
-            (
-                s
-                for s in valid
-                if s["corner"] == c
-                and s["vdd"] == nominal_vdd
-                and s["temp"] == nominal_t
-                and s["load_a"] == lmin
-            ),
-            None,
-        )
+        cnom = _find_sample(valid, c, nominal_vdd, nominal_t, lmin)
         per_corner[c] = ldo_aggregate(crow, cnom)[0]
     n_unc = len(unconfirmed)
     if n_unc:

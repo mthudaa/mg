@@ -7,7 +7,7 @@ import pytest
 
 def test_macro_config_is_available_from_public_package():
     from mg import MacroConfig
-    assert MacroConfig().guardring == 'dnwell'
+    assert MacroConfig().guardring == 'ordinary'
 
 
 def test_runtime_layout_stays_in_explicit_iteration_directory(monkeypatch, tmp_path):

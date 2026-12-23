@@ -197,7 +197,15 @@ def parse_netlist_with_pdk(
         nodes_dict = {}
 
         # MOSFET (supports standard SPICE names M1/M2... and XM1/XM2...)
-        if device_type == 'M' or device_type_linear_dev == 'XM':
+        # SPICE X names are arbitrary. Prefer the four-terminal MOS model
+        # over prefixes such as XR (e.g. XRESET) in elaborated netlists.
+        named_mos = (
+            device_type == 'X'
+            and len(parts) > 5
+            and '=' not in parts[5]
+            and _device_kind(parts[5]) in ('nmos', 'pmos')
+        )
+        if device_type == 'M' or device_type_linear_dev == 'XM' or named_mos:
             nodes_dict = {
                 "drain": parts[1] if len(parts) > 1 else "-",
                 "gate": parts[2] if len(parts) > 2 else "-",
@@ -685,97 +693,66 @@ def _profile_ground_names(profile):
     return frozenset(n.lower() for n in names) - _GROUND_NAMES
 
 
-def build_design_context(config, pdk=None, name=None, profile=None):
-    """Turn a parsed netlist ``config`` into a DesignContext (§11).
+def _geom_key(d):
+    return (d.kind, d.model.lower(), d.width, d.length, d.fingers, d.multipliers)
 
-    Extracts, in addition to the plain device/net lists:
-      * power / ground nets
-      * differential pairs   (same type, shared source, matched geometry)
-      * current mirrors      (shared gate, one device diode-connected)
-      * generic matched sets (identical model + geometry on a shared gate)
-      * critical / sensitive nets
-      * placement clusters
 
-    Nothing here invents geometry; it only reads what the netlist states.
-    """
-    from mg.design_context import (
-        DesignContext,
-        Device,
-        Net,
-        MatchingGroup,
-        SymmetryConstraint,
+def _context_device(comp, profile):
+    """One DesignContext device from a parsed component."""
+    from mg.design_context import Device
+
+    p = comp.get("parameters", {}) or {}
+    kind = _device_kind(comp.get("model"), comp.get("name"), profile)
+    nodes = comp.get("nodes") or {}
+    spec = profile.device(comp.get("model")) if profile is not None else None
+    if spec is not None and kind == "bjt":
+        if len(nodes) != len(spec.terminals) or any(n in (None, "", "-") for n in nodes.values()):
+            raise ValueError(
+                f"{comp['name']} ({spec.model}) requires {len(spec.terminals)} "
+                f"terminals in order {' '.join(spec.terminals)}; "
+                f"received {len(nodes)}. Write every terminal explicitly"
+                + (", including the separate substrate s." if "s" in spec.terminals else ".")
+            )
+        if spec.fixed_cell:
+            issue = _bjt_multiplicity_error(p)
+            if issue:
+                raise ValueError(f"{comp['name']} ({spec.model}): {issue}")
+    if spec is not None and kind == "bjt" and all(k.startswith("pin") for k in nodes):
+        # An X-instance reports pin1..pinN; name them by the model's
+        # terminal order (gf180 pnp: c b e) so ports and LVS line up.
+        ordered = [nodes[f"pin{i + 1}"] for i in range(len(nodes))]
+        nodes = dict(zip(spec.terminals, ordered))
+    nf = int(_num(p.get("nf"), 1) or 1)
+    m = int(_num(p.get("m"), 1) or 1)
+    w_total = _num(p.get("w") or p.get("r_width") or p.get("c_width"))
+    l_val = _num(p.get("l") or p.get("r_length") or p.get("c_length"))
+    dev = Device(
+        name=comp["name"],
+        model=comp.get("model", ""),
+        kind=kind,
+        terminals={t: n for t, n in nodes.items() if n != "-"},
+        width=w_total,
+        length=l_val,
+        fingers=max(1, nf),
+        multipliers=max(1, m),
+        params=dict(p),
     )
+    # SPICE W is the width of ONE instance summed over its nf fingers; m
+    # is the number of parallel copies (netgen totals W*m). The finger
+    # width is therefore W/nf. placement_engine.drawn_geometry decides
+    # how the m copies are drawn.
+    if dev.is_mos and w_total:
+        dev.finger_width = w_total / float(max(1, nf))
+    else:
+        dev.finger_width = w_total
+    _validate_device(dev, comp)
+    return dev
 
-    subckt = next((c for c in config.get("components", []) if c.get("type") == "subcircuit"), None)
-    ctx = DesignContext(name=name or (subckt or {}).get("subcir", "top"))
-    ctx.pdk = pdk
-    if profile is None:
-        try:
-            from mg import pdk_profile
 
-            profile = pdk_profile.resolve(config.get("metadata", {}).get("pdk"))
-        except Exception:
-            profile = None
-    ctx.profile = profile
-    if pdk is not None:
-        from mg.pdk_rules import get_rules
+def _add_nets(ctx, profile):
+    """Create the net of every device terminal and classify the supplies."""
+    from mg.design_context import Net
 
-        ctx.rules = get_rules(pdk)
-    if subckt:
-        ctx.top_ports = list(subckt.get("port", []))
-
-    # ── devices ─────────────────────────────────────────────────────
-    for comp in config.get("components", []):
-        if comp.get("type") != "device":
-            continue
-        p = comp.get("parameters", {}) or {}
-        kind = _device_kind(comp.get("model"), comp.get("name"), profile)
-        nodes = comp.get("nodes") or {}
-        spec = profile.device(comp.get("model")) if profile is not None else None
-        if spec is not None and kind == "bjt":
-            if len(nodes) != len(spec.terminals) or any(n in (None, "", "-") for n in nodes.values()):
-                raise ValueError(
-                    f"{comp['name']} ({spec.model}) requires {len(spec.terminals)} "
-                    f"terminals in order {' '.join(spec.terminals)}; "
-                    f"received {len(nodes)}. Write every terminal explicitly"
-                    + (", including the separate substrate s." if "s" in spec.terminals else ".")
-                )
-            if spec.fixed_cell:
-                issue = _bjt_multiplicity_error(p)
-                if issue:
-                    raise ValueError(f"{comp['name']} ({spec.model}): {issue}")
-        if spec is not None and kind == "bjt" and all(k.startswith("pin") for k in nodes):
-            # An X-instance reports pin1..pinN; name them by the model's
-            # terminal order (gf180 pnp: c b e) so ports and LVS line up.
-            ordered = [nodes[f"pin{i + 1}"] for i in range(len(nodes))]
-            nodes = dict(zip(spec.terminals, ordered))
-        nf = int(_num(p.get("nf"), 1) or 1)
-        m = int(_num(p.get("m"), 1) or 1)
-        w_total = _num(p.get("w") or p.get("r_width") or p.get("c_width"))
-        l_val = _num(p.get("l") or p.get("r_length") or p.get("c_length"))
-        dev = Device(
-            name=comp["name"],
-            model=comp.get("model", ""),
-            kind=kind,
-            terminals={t: n for t, n in nodes.items() if n != "-"},
-            width=w_total,
-            length=l_val,
-            fingers=max(1, nf),
-            multipliers=max(1, m),
-            params=dict(p),
-        )
-        # SPICE W is the width of ONE instance summed over its nf fingers; m
-        # is the number of parallel copies (netgen totals W*m). The finger
-        # width is therefore W/nf. placement_engine.drawn_geometry decides
-        # how the m copies are drawn.
-        if dev.is_mos and w_total:
-            dev.finger_width = w_total / float(max(1, nf))
-        else:
-            dev.finger_width = w_total
-        _validate_device(dev, comp)
-        ctx.add_device(dev)
-
-    # ── nets ────────────────────────────────────────────────────────
     extra_ground = _profile_ground_names(profile)
     for dev in ctx.devices.values():
         for term, net_name in dev.terminals.items():
@@ -810,7 +787,9 @@ def build_design_context(config, pdk=None, name=None, profile=None):
             ctx.ground_nets.add(net.name)
             net.weight = 1.5
 
-    # ── deep n-well isolation ───────────────────────────────────────
+
+def _mark_deep_wells(ctx, profile):
+    """Flag NMOS whose body is not ground: they need a deep n-well."""
     # GF180MCU has no separate DNW transistor model, so isolation cannot be
     # requested by model name. It is visible in the connectivity instead: an
     # NMOS whose bulk sits on something other than the global ground can only
@@ -837,11 +816,9 @@ def build_design_context(config, pdk=None, name=None, profile=None):
             dev.needs_dnwell = True
             ctx.deep_nwell_flags[dev.name] = True
 
-    # ── analog structure recognition ────────────────────────────────
-    def _geom_key(d):
-        return (d.kind, d.model.lower(), d.width, d.length, d.fingers, d.multipliers)
 
-    mos = [d for d in ctx.devices.values() if d.is_mos]
+def _find_differential_pairs(ctx, mos):
+    from mg.design_context import MatchingGroup, SymmetryConstraint
 
     # differential pairs: same type + geometry, shared SOURCE, distinct gates
     by_source = {}
@@ -879,10 +856,11 @@ def build_design_context(config, pdk=None, name=None, profile=None):
                         ctx.nets[g].is_sensitive = True
                         ctx.nets[g].weight = max(ctx.nets[g].weight, 2.0)
 
+
+def _find_current_mirrors(ctx, by_gate):
+    from mg.design_context import MatchingGroup
+
     # current mirrors: shared gate net where one device is diode-connected
-    by_gate = {}
-    for d in mos:
-        by_gate.setdefault(d.terminals.get("gate"), []).append(d)
     mir_id = 0
     for gate, devs in by_gate.items():
         if not gate or len(devs) < 2:
@@ -903,6 +881,10 @@ def build_design_context(config, pdk=None, name=None, profile=None):
         ctx.critical_nets.add(gate)
         ctx.nets[gate].is_critical = True
         ctx.nets[gate].weight = max(ctx.nets[gate].weight, 2.0)
+
+
+def _find_latches(ctx, mos):
+    from mg.design_context import MatchingGroup, SymmetryConstraint
 
     # cross-coupled latch pairs: same geometry, gates swapped with drains.
     # A regenerative latch (e.g. the cross-coupled pair of a comparator) has
@@ -941,7 +923,12 @@ def build_design_context(config, pdk=None, name=None, profile=None):
                         ctx.nets[n].is_sensitive = True
                         ctx.nets[n].weight = max(ctx.nets[n].weight, 2.0)
 
+
+def _find_matched_sets(ctx, by_gate):
+    from mg.design_context import MatchingGroup
+
     # generic matched sets: identical devices sharing a gate, not yet grouped
+    grouped = {n for g in ctx.matching_groups.values() for n in g.devices}
     gen_id = 0
     for gate, devs in by_gate.items():
         cand = [d for d in devs if d.name not in grouped]
@@ -959,6 +946,57 @@ def build_design_context(config, pdk=None, name=None, profile=None):
             ctx.matching_groups[gname] = MatchingGroup(gname, "generic", names, True)
             ctx.clusters[gname] = names
             grouped.update(names)
+
+
+def build_design_context(config, pdk=None, name=None, profile=None):
+    """Turn a parsed netlist ``config`` into a DesignContext (§11).
+
+    Extracts, in addition to the plain device/net lists:
+      * power / ground nets
+      * differential pairs   (same type, shared source, matched geometry)
+      * current mirrors      (shared gate, one device diode-connected)
+      * generic matched sets (identical model + geometry on a shared gate)
+      * critical / sensitive nets
+      * placement clusters
+
+    Nothing here invents geometry; it only reads what the netlist states.
+    """
+    from mg.design_context import DesignContext
+
+    subckt = next((c for c in config.get("components", []) if c.get("type") == "subcircuit"), None)
+    ctx = DesignContext(name=name or (subckt or {}).get("subcir", "top"))
+    ctx.pdk = pdk
+    if profile is None:
+        try:
+            from mg import pdk_profile
+
+            profile = pdk_profile.resolve(config.get("metadata", {}).get("pdk"))
+        except Exception:
+            profile = None
+    ctx.profile = profile
+    if pdk is not None:
+        from mg.pdk_rules import get_rules
+
+        ctx.rules = get_rules(pdk)
+    if subckt:
+        ctx.top_ports = list(subckt.get("port", []))
+
+    for comp in config.get("components", []):
+        if comp.get("type") != "device":
+            continue
+        ctx.add_device(_context_device(comp, profile))
+
+    _add_nets(ctx, profile)
+    _mark_deep_wells(ctx, profile)
+
+    mos = [d for d in ctx.devices.values() if d.is_mos]
+    by_gate = {}
+    for d in mos:
+        by_gate.setdefault(d.terminals.get("gate"), []).append(d)
+    _find_differential_pairs(ctx, mos)
+    _find_current_mirrors(ctx, by_gate)
+    _find_latches(ctx, mos)
+    _find_matched_sets(ctx, by_gate)
 
     # critical nets: every internal (non-rail) net with fan-out >= 3
     for net in ctx.nets.values():

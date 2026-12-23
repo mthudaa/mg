@@ -55,6 +55,7 @@ def matched_row(
     dummies: bool = True,
     with_tie: bool = True,
     tie_layers: Tuple[str, str] = ("met2", "met1"),
+    trim_gate_bus: str = "none",
 ):
     """One row of single-finger unit transistors, interleaved as ``sequence``.
 
@@ -65,6 +66,7 @@ def matched_row(
         width: finger (= unit) width in um.
         length: channel length in um.
         dummies: one dummy gate at each end of the row, tied to the well.
+        trim_gate_bus: stop each gate strap at its own outermost unit contacts.
         with_tie: draw the shared well tie ring. Required for dummies, which
             have nothing else to be tied to.
 
@@ -74,6 +76,14 @@ def matched_row(
     """
     from gdsfactory.component import Component
     from gdsfactory.functions import transformed
+    from mg.glayout_devices import (
+        align_gate_contacts,
+        channel_dimensions,
+        contacted_channel,
+        fill_source_drain_contacts,
+        landing_width,
+        physical_cell,
+    )
     from glayout.primitives.fet import multiplier
     from glayout.primitives.guardring import tapring
     from glayout.routing.straight_route import straight_route
@@ -91,7 +101,9 @@ def matched_row(
     labels = labels_of(sequence)
     n = len(sequence)
 
-    base = dict(pdk=pdk, sdlayer=sdlayer, width=width, length=length, fingers=1)
+    width, length = channel_dimensions(pdk, width, length)
+    drawn = landing_width(pdk, width)
+    base = dict(pdk=pdk, sdlayer=sdlayer, width=drawn, length=length, fingers=1)
     plain = multiplier(sd_route_extension=0, gate_route_extension=0, dummy=False, **base)
     # How far one device's straps reach beyond the diffusion: the next
     # device's straps start a metal separation past that (gLayout's rule).
@@ -137,15 +149,18 @@ def matched_row(
     # one implant over the whole row
     row << straight_route(pdk, refs[0].ports["plusdoped_W"], refs[-1].ports["plusdoped_E"])
 
-    # one strap per device and terminal, across the whole row
+    # Keep diffusion straps full width. A shorter gate strap must move the
+    # corresponding access ports as well, including the case of one unit.
     strap_ports = []
     for label in labels:
         first = refs[sequence.index(label)]
+        last = refs[max(i for i, item in enumerate(sequence) if item == label)]
         for term in TERMINALS:
             p = first.ports[f"{term}_W"]
             y, h = float(p.center[1]), float(p.width)
-            x0 = float(refs[0].ports[f"{term}_W"].center[0])
-            x1 = float(refs[-1].ports[f"{term}_E"].center[0])
+            trim = term == "gate"
+            x0 = float((first if trim and trim_gate_bus in ("west", "both") else refs[0]).ports[f"{term}_W"].center[0])
+            x1 = float((last if trim and trim_gate_bus in ("east", "both") else refs[-1]).ports[f"{term}_E"].center[0])
             row.add_polygon(
                 [(x0, y - h / 2), (x1, y - h / 2), (x1, y + h / 2), (x0, y + h / 2)], layer=p.layer
             )
@@ -185,7 +200,11 @@ def matched_row(
         layers=(pdk.get_glayer(well),), default=pdk.get_grule(well, "active_tap")["min_enclosure"]
     )
     row = add_ports_perimeter(row, layer=pdk.get_glayer(well), prefix="well_")
-    out = row.flatten()
+    out = physical_cell(pdk, row.flatten())
+    if drawn != width:
+        out = contacted_channel(pdk, out, width, length, n + dummy_gates)
+    out = fill_source_drain_contacts(pdk, out)
+    out = align_gate_contacts(pdk, out, labels, n)
     out.info["unit_pitch"] = float(pitch)
     out.info["sequence"] = "".join(sequence) if all(len(s) == 1 for s in sequence) else " ".join(sequence)
     out.info["labels"] = " ".join(labels)

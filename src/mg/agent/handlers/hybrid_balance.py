@@ -9,8 +9,8 @@ from mg.agent.handlers import load_obj, record
 LIMIT = 0.02
 
 
-def _step(value):
-    return max(10, min(1800, round(value / 10) * 10))
+def _step(value, limit=1800):
+    return max(10, min(limit, round(value / 10) * 10))
 
 
 def next_landings(base, trial=None, previous=None):
@@ -34,17 +34,32 @@ def next_landings(base, trial=None, previous=None):
     return result
 
 
-def _bracketed_landings(base, probes, changes):
+def _bracketed_landings(base, probes, changes, *, target_fraction=0.0):
     """Refine a sign change between two physically valid PEX probes."""
     updated = dict(changes[-1])
     for pair in base["pair_balance"]:
         low, high = sorted(pair["nets"], key=base["port_capacitance_ff"].get)
         if low not in updated:
             continue
-        a, b = (ports[high] - ports[low] for ports in probes)
+        a, b = (ports[high] * (1 - target_fraction) - ports[low] for ports in probes)
         if a * b < 0:
             x, y = (ext[low] for ext in changes)
-            updated[low] = _step(x + (y - x) * a / (a - b))
+            updated[low] = _step(x + (y - x) * a / (a - b), max(1800, x, y))
+    return updated
+
+
+def _extend_saturated(base, probes, changes):
+    """Try a longer landing only when two valid probes show a closing gap."""
+    updated = dict(changes[-1])
+    for pair in base["pair_balance"]:
+        low, high = sorted(pair["nets"], key=base["port_capacitance_ff"].get)
+        if updated.get(low) != 1800 or low not in changes[0]:
+            continue
+        first, last = (ports[high] - ports[low] for ports in probes)
+        span = updated[low] - changes[0][low]
+        if first > last > 0 and span > 0:
+            remaining = min(400, span * last / (first - last))
+            updated[low] += _step(remaining)
     return updated
 
 
@@ -53,6 +68,28 @@ def _score(r):
     if not pairs or len(pairs) != len(r.metrics["diff_pairs"]):
         return float("inf")
     return max(max(p["r_relative"], p["c_relative"]) for p in pairs)
+
+
+def _smaller_landing(candidates, changes):
+    """Recover lost strip clearance when a legal pad overshoots the PEX target."""
+    first, last = candidates[0], candidates[-1]
+    saved = "post_route_compaction_nm"
+    if first.metrics.get("floorplan", {}).get(saved, 0) <= last.metrics.get("floorplan", {}).get(saved, 0):
+        return None
+    base = first.metrics["extracted_rc"]
+    current = changes[-1]
+    for earlier, pads in reversed(list(zip(candidates[1:-1], changes[1:-1]))):
+        if earlier.status != "PASS" and [e["code"] for e in earlier.errors] != ["PAIR_RC"]:
+            continue
+        if not current.keys() <= pads.keys():
+            continue
+        probes = [r.metrics["extracted_rc"]["port_capacitance_ff"] for r in (earlier, last)]
+        # Aim just inside the smaller-pad side of the root. Reserve three
+        # quarters of the mismatch budget for nonlinear coupling and rounding.
+        trial = _bracketed_landings(base, probes, [pads, current], target_fraction=LIMIT / 4)
+        if trial not in changes and all(trial[n] <= current[n] for n in current):
+            return trial
+    return None
 
 
 def balance(args, ctx, baseline):
@@ -74,7 +111,7 @@ def balance(args, ctx, baseline):
     candidates = [baseline]
     changes = [{}]
     extension = next_landings(base) if base.get("pair_balance") else {}
-    for i in range(3):
+    for i in range(4):
         if not extension or extension == changes[-1]:
             break
         new = dict(hints, input_landing_nm=extension)
@@ -84,9 +121,41 @@ def balance(args, ctx, baseline):
         candidates.append(result)
         changes.append(extension)
         only_mismatch = [e["code"] for e in result.errors] == ["PAIR_RC"]
-        if i == 1 and only_mismatch:
-            probes = [r.metrics["extracted_rc"]["port_capacitance_ff"] for r in candidates[1:]]
-            extension = _bracketed_landings(base, probes, changes[1:])
+        if i in (1, 2) and result.status == "PASS" and _score(result) <= LIMIT:
+            # Keep the passing candidate while probing a smaller pad within
+            # the original four-attempt budget. Every probe runs full checks.
+            extension = _smaller_landing(candidates, changes)
+            if extension:
+                continue
+        if (
+            i == 2
+            and only_mismatch
+            and baseline.metrics.get("floorplan", {}).get("strategy") == "differential_bank"
+        ):
+            # A larger gate landing can couple into an initially balanced
+            # output. Keep the calibrated inputs and probe the newly affected
+            # pair once, with the same DRC, LVS and full-RC requirements.
+            measured = result.metrics["extracted_rc"]
+            affected = [
+                pair
+                for pair in measured["pair_balance"]
+                if not set(pair["nets"]).intersection(extension) and pair["c_relative"] > LIMIT
+            ]
+            if affected:
+                extra = next_landings(dict(measured, pair_balance=affected))
+                extension = {**extension, **extra}
+                continue
+        if i in (1, 2) and only_mismatch and [e["code"] for e in candidates[-2].errors] == ["PAIR_RC"]:
+            # A compacted gap can change the coupling slope once the landing
+            # widens. Interpolate the latest two physically valid probes.
+            probes = [r.metrics["extracted_rc"]["port_capacitance_ff"] for r in candidates[-2:]]
+            extension = _bracketed_landings(base, probes, changes[-2:])
+            if (
+                i == 1
+                and extension == changes[-1]
+                and baseline.metrics.get("floorplan", {}).get("strategy") == "weighted_channels"
+            ):
+                extension = _extend_saturated(base, probes, changes[1:])
             continue
         if (
             i == 1
@@ -99,7 +168,17 @@ def balance(args, ctx, baseline):
             continue
         if (result.status != "PASS" and not only_mismatch) or _score(result) <= LIMIT or i:
             break
-        extension = next_landings(base, result.metrics["extracted_rc"], extension)
+        trial = result.metrics["extracted_rc"]
+        extension = next_landings(base, trial, extension)
+        if (
+            only_mismatch
+            and extension == changes[-1]
+            and baseline.metrics.get("floorplan", {}).get("strategy") == "weighted_channels"
+        ):
+            # When the very first step hit the usual bound, use the
+            # measured zero-length baseline as the first valid probe.
+            probes = [r["port_capacitance_ff"] for r in (base, trial)]
+            extension = _extend_saturated(base, probes, [dict.fromkeys(extension, 0), extension])
 
     selected = min(
         (i for i, r in enumerate(candidates) if r.status == "PASS"),

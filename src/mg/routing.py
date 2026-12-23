@@ -24,7 +24,6 @@ Two confirmed defects are fixed below rather than left in place:
     on the next rip-up iteration.
 """
 
-import math
 from glayout import via_stack
 import gdsfactory as gf
 
@@ -362,42 +361,6 @@ def manual_route(component, routes, memory=None, start_net_idx=0):
         net_idx += 1
 
     return component, net_idx
-
-
-def get_net_distance(port_list):
-    valid = []
-    for pin_data in port_list:
-        if isinstance(pin_data, list) and pin_data:
-            p = pin_data[0][0]
-        elif isinstance(pin_data, tuple) and len(pin_data) == 2:
-            p = pin_data[0]
-        else:
-            continue
-        valid.append(p)
-    if len(valid) < 2:
-        return 0
-    xs = [p.center[0] for p in valid]
-    ys = [p.center[1] for p in valid]
-    return math.hypot(max(xs) - min(xs), max(ys) - min(ys))
-
-
-def get_net_constraint(port_list):
-    valid = []
-    for pin_data in port_list:
-        if isinstance(pin_data, list) and pin_data:
-            p = pin_data[0][0]
-        elif isinstance(pin_data, tuple) and len(pin_data) == 2:
-            p = pin_data[0]
-        else:
-            continue
-        valid.append(p)
-    n = len(valid)
-    if n < 2:
-        return 0
-    xs = [p.center[0] for p in valid]
-    ys = [p.center[1] for p in valid]
-    span = max(math.hypot(max(xs) - min(xs), max(ys) - min(ys)), 1.0)
-    return (n * n) / span
 
 
 def decompose_mst(ports):

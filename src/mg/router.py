@@ -75,6 +75,21 @@ class RouterConfig:
         # geometry
         self.width_multiplier: float = kw.get("width_multiplier", 1.0)
         self.power_width_multiplier: float = kw.get("power_width_multiplier", 2.0)
+        # Use the physical PDK cut stack and prefer outward passive access.
+        self.adaptive_trials = kw.get("adaptive_trials", 2)
+        if type(self.adaptive_trials) is not int or not 1 <= self.adaptive_trials <= 3:
+            raise ValueError("adaptive_trials must be 1, 2 or 3")
+        self.adaptive_access = kw.get("adaptive_access", True)
+        if not isinstance(self.adaptive_access, bool):
+            raise ValueError("adaptive_access must be boolean")
+        self.passive_escape_um = kw.get("passive_escape_um")
+        if self.passive_escape_um is not None and (
+            type(self.passive_escape_um) not in (int, float)
+            or not math.isfinite(self.passive_escape_um)
+            or self.passive_escape_um < 0
+            or not self.adaptive_access
+        ):
+            raise ValueError("passive_escape_um requires adaptive access and a nonnegative finite distance")
         self.grid_pitch: Optional[float] = kw.get("grid_pitch", None)  # None => derive from PDK
         self.margin: float = kw.get("margin", 6.0)
 
@@ -111,6 +126,27 @@ class RouterConfig:
         _, _dp, _sh = split_nets(kw.get("net_rules"))
         self.diff_pairs: List[dict] = validate_diff_pairs(_dp)
         self.shields: List[dict] = validate_shields(_sh, self.routing_layers)
+        # Mirror the nets of symmetric pairs: True, False, or None to route
+        # both ways and keep the better balanced result (mg.pair_routing).
+        self.auto_mirror: Optional[bool] = kw.get("auto_mirror")
+        self.pair_reinforce = kw.get("pair_reinforce", {})
+        if not isinstance(self.pair_reinforce, dict) or any(
+            not isinstance(net, str) or not net or not isinstance(layers, dict) or not layers
+            or any(
+                layer not in self.routing_layers or type(size) not in (int, float)
+                or not math.isfinite(size) or size <= 0
+                for layer, size in layers.items()
+            )
+            for net, layers in self.pair_reinforce.items()
+        ):
+            raise ValueError("pair_reinforce expects positive width increments by net and routing layer")
+        self.pair_pin_tracks = kw.get("pair_pin_tracks", 0)
+        if type(self.pair_pin_tracks) is not int or self.pair_pin_tracks < 0:
+            raise ValueError("pair_pin_tracks must be a nonnegative integer")
+        self.swap_pair_seed = False
+        # Set by the pipeline for its own floorplans; compact cells and locked
+        # placements keep their pins and their single routing pass.
+        self.balance_pairs = False
         self.power: Optional[dict] = validate_power(kw.get("power"))
         # A rule applied to every net in ``ctx.critical_nets`` that has no
         # rule of its own (the full-auto PEX tuner's ``critical_net_width``).
@@ -589,6 +625,7 @@ class GridRouter:
         self._chosen_access: Optional[Dict[Tuple[str, str], object]] = None
         self._access_failures: List[RoutingFailure] = []
         self._load_obstacles()
+        self._bridge_cells, self._bridge_edges, self._bridge_upper = self._finger_reservations()
         self.select_access_points()
         # The pin escape already supplies this transition. A horizontal
         # M2 track can leave an M2-M3 landing even in a dense column of
@@ -685,6 +722,41 @@ class GridRouter:
         return 0 <= ix < self.nx and 0 <= iy < self.ny
 
     # -- obstacles (§44 inflation, §58 from real geometry) --
+    def _obstacle_cells(self, obstacle, inflated, spacing):
+        return self.to_cell(inflated.xmin, inflated.ymin), self.to_cell(inflated.xmax, inflated.ymax)
+
+    def _finger_reservations(self):
+        """Prefer free M2 over crossing a planned SKY130 drain strap.
+
+        Leave the corridor available as a last resort. The post-route polygon
+        and cut checks still decide whether each matched group can be drawn.
+        """
+        cells, edges, upper = set(), set(), set()
+        if not getattr(self.ctx, "bridge_clearances", ()) or "met3" not in self.li:
+            return cells, edges, upper
+        gap = self.rules.min_spacing("met3") + self.rules.via_footprint("met2", "met3") / 2
+        pad_gap = (self.rules.min_spacing("met3") + self.rules.via_footprint("met3", "met4") / 2
+                   if "met4" in self.li else gap)
+        for box in self.ctx.bridge_clearances:
+            b = box.inflate(gap)
+            pad = box.inflate(pad_gap)
+            x0, y0 = self.to_cell(min(b.xmin, pad.xmin), min(b.ymin, pad.ymin))
+            x1, y1 = self.to_cell(max(b.xmax, pad.xmax), max(b.ymax, pad.ymax))
+            for i in range(x0 - 1, x1 + 1):
+                for j in range(y0 - 1, y1 + 1):
+                    x, y = self.to_xy(i, j)
+                    if b.xmin < x < b.xmax and b.ymin < y < b.ymax:
+                        cells.add((i, j))
+                    if pad.xmin < x < pad.xmax and pad.ymin < y < pad.ymax:
+                        upper.add((i, j))
+                    # Narrow metal can lie entirely between grid points.
+                    # Check the swept segment from both travel directions.
+                    if b.ymin < y < b.ymax and x < b.xmax and x + self.pitch > b.xmin:
+                        edges.update(((i, j, 1, 0), (i + 1, j, -1, 0)))
+                    if b.xmin < x < b.xmax and y < b.ymax and y + self.pitch > b.ymin:
+                        edges.update(((i, j, 0, 1), (i, j + 1, 0, -1)))
+        return cells, edges, upper
+
     def _load_obstacles(self):
         n = 0
         for ob in self.ctx.obstacles:
@@ -693,8 +765,7 @@ class GridRouter:
             w = self.rules.min_width(ob.layer)
             sp = max(self.rules.min_spacing(ob.layer), getattr(ob, "clearance", 0.0) or 0.0)
             inflated = ob.bbox.inflate(sp + w / 2.0)
-            c0 = self.to_cell(inflated.xmin, inflated.ymin)
-            c1 = self.to_cell(inflated.xmax, inflated.ymax)
+            c0, c1 = self._obstacle_cells(ob, inflated, sp)
             for ix in range(c0[0], c1[0] + 1):
                 for iy in range(c0[1], c1[1] + 1):
                     if self.in_bounds(ix, iy):
@@ -1064,6 +1135,38 @@ class GridRouter:
         n = self._net_cuts(net)
         return cut_array(vi, n)[2] if n > 1 else vi.min_pad()
 
+    @staticmethod
+    def _covers_leg(a, b, segments, vias):
+        """Check continuous centreline coverage even if wires were split or merged."""
+        x, y, layer = a
+        u, v, other = b
+        eps = 1e-6
+        if layer != other:
+            return (x, y) == (u, v) and any(
+                abs(t.x - x) <= eps and abs(t.y - y) <= eps
+                and {t.lower, t.upper} == {layer, other} for t in vias
+            )
+        if (x == u) == (y == v):
+            return False
+        horizontal = y == v
+        fixed = y if horizontal else x
+        start, end = sorted((x, u) if horizontal else (y, v))
+        spans = []
+        for seg in segments:
+            if seg.layer != layer:
+                continue
+            if horizontal:
+                lo, hi, c, d = seg.x1, seg.x2, seg.y1, seg.y2
+            else:
+                lo, hi, c, d = seg.y1, seg.y2, seg.x1, seg.x2
+            if max(abs(fixed - c), abs(fixed - d)) <= eps:
+                spans.append((min(lo, hi), max(lo, hi)))
+        for left, right in sorted(spans):
+            if left > start + eps:
+                break
+            start = max(start, right)
+        return start >= end - eps
+
     def net_rules_report(self) -> Dict[str, dict]:
         """What the committed geometry shows for each ruled net."""
         out: Dict[str, dict] = {}
@@ -1107,6 +1210,12 @@ class GridRouter:
                     )
                     hit.append(bool(ok))
                 rep["waypoints_reached"] = hit
+                if r.get("lock_path"):
+                    points = [[*self.to_xy(x, y), self.layers[z]] for x, y, z in self._wp[net]]
+                    rep["snapped_path"] = points
+                    rep["locked_legs"] = [
+                        self._covers_leg(a, b, segs, vias) for a, b in zip(points, points[1:])
+                    ]
             out[net] = rep
         return out
 
@@ -1363,7 +1472,7 @@ class GridRouter:
         for key in sorted(by_terminal, key=lambda k: (len(by_terminal[k]), k)):
             cands = by_terminal[key]
             cx, cy = centroid.get(cands[0].net, (cands[0].x, cands[0].y))
-            cands = sorted(cands, key=lambda a: abs(a.x - cx) + abs(a.y - cy))
+            cands = self._rank_ports(key, cands, cx, cy)
             pick = None
             for ap in cands:
                 target_x = None
@@ -1483,6 +1592,12 @@ class GridRouter:
                 return False
         return True
 
+    def _rank_ports(self, key, ports, cx, cy):
+        return sorted(ports, key=lambda a: abs(a.x - cx) + abs(a.y - cy))
+
+    def _rank_landings(self, ap, candidates):
+        candidates.sort()
+
     def _find_via_landing(self, ap, all_points, committed, target_x=None):
         """Where may this terminal's via stack land?
 
@@ -1527,7 +1642,9 @@ class GridRouter:
                         cell,
                     )
                 )
-        cand.sort()
+        self._rank_landings(ap, cand)
+        if getattr(self, "_bridge_cells", ()) and "met3" in touched:
+            cand.sort(key=lambda c: c[-1] in self._bridge_cells)
         if target_x is not None and abs(target_x - ap.x) <= self.pitch:
             desired = self.to_cell(target_x, ap.y)
             cand.sort(key=lambda c: c[-1] != desired)
@@ -1623,6 +1740,46 @@ class GridRouter:
             groups.insert(0, ring_nodes)
         return groups
 
+    def _rail_nodes(self, net: str) -> Set[Tuple[int, int, int]]:
+        """Access nodes of the via drops on the net's own supply rail."""
+        li_access = self.li[self.cfg.access_layer]
+        return {
+            (*self.escape_cell(ch), li_access)
+            for (inst, _), ch in (self._chosen_access or {}).items()
+            if inst == f"RAIL_{net}" and ch.net == net and ch.legal
+        }
+
+    def _other_ring_contact(self, net: str, grp, tree):
+        """``(path, group)`` from another contact of the guard ring in ``grp``, or None.
+
+        A ring is one conductor. ``select_access_points`` chose a contact by
+        its position, before any wire existed, so pins or routes can wall that
+        one in while the others are free. Every contact is drawn and registered
+        already: a new choice needs no other bookkeeping.
+        """
+        layer = self.cfg.access_layer
+        for key, chosen in self._chosen_access.items():
+            if not key[0].startswith("GUARD_") or chosen.net != net:
+                continue
+            if (*self.escape_cell(chosen), self.li[layer]) not in grp:
+                continue
+            all_points = [a for aps in self.ctx.net_to_access.values() for a in aps]
+            committed = [c for k, c in self._chosen_access.items() if k != key and c.legal]
+            spare = {}
+            for ap in self.ctx.net_to_access[net]:
+                if (ap.instance, ap.terminal) != key or ap is chosen.ap:
+                    continue
+                landing = self._find_via_landing(ap, all_points, committed)
+                if landing is not None:
+                    cell = self.to_cell(*landing)
+                    self.occ.allow(layer, cell, net)
+                    spare[(*cell, self.li[layer])] = AccessChoice(ap=ap, vx=landing[0], vy=landing[1])
+            path, _ = self._search(net, list(spare), set(tree), list(tree))
+            if path is not None:
+                self._chosen_access[key] = spare[path[0]]
+                return path, [path[0]]
+        return None
+
     # -- A* --
     def _heuristic(self, node, targets_xy) -> float:
         ix, iy, lz = node
@@ -1716,6 +1873,8 @@ class GridRouter:
                 if pdir is not None and (dx, dy) != pdir:
                     step += self.cfg.bend_cost
                 step += self.occ.cost_of(lname, (nx_, ny_), self.cfg)
+                if lname == "met3" and (ix, iy, dx, dy) in self._bridge_edges:
+                    step += 2 * self.cfg.via_cost
                 nxt = (nx_, ny_, lz)
                 ng = g + step
                 if ng < gscore.get(nxt, float("inf")):
@@ -1738,6 +1897,11 @@ class GridRouter:
                 if not self._via_is_legal(net, ix, iy, lname, nlname):
                     continue
                 step = self.cfg.via_cost + self.occ.cost_of(nlname, (ix, iy), self.cfg)
+                if self._bridge_cells or self._bridge_upper:
+                    metals = (lname, nlname)
+                    reserved = self._bridge_upper if "met4" in metals else self._bridge_cells
+                    if "met3" in metals and (ix, iy) in reserved:
+                        step += 2 * self.cfg.via_cost
                 nxt = (ix, iy, nz)
                 ng = g + step
                 if ng < gscore.get(nxt, float("inf")):
@@ -1748,6 +1912,32 @@ class GridRouter:
                     heapq.heappush(openq, (ng + self._heuristic(nxt, target_list), ng, nxt))
 
         return None, ("DETOUR_LIMIT" if pruned else "BLOCKED")
+
+    def _locked_leg(self, net, start, end):
+        """Trace one user segment on the actual grid, with no A* detour."""
+        x, y, z = start
+        u, v, w = end
+        layer = self.layers[z]
+        if start == end:
+            return None, "vertices coincide after grid snapping"
+        if z != w:
+            if (x, y) != (u, v) or abs(w - z) != 1:
+                return None, "specify each consecutive via in the stack"
+            if not self._via_is_legal(net, x, y, layer, self.layers[w]):
+                return None, "illegal via in locked path"
+            return [start, end], "OK"
+        dx = (u > x) - (u < x)
+        dy = (v > y) - (v < y)
+        if not any((a, b) == (dx, dy) for a, b, _ in self._steps[z]):
+            return None, "locked segment violates layer direction"
+        path = [start]
+        for _ in range(abs(x - u) + abs(y - v)):
+            x += dx
+            y += dy
+            if self._blocked(net, layer, (x, y)):
+                return None, "blocked locked segment"
+            path.append((x, y, z))
+        return path, "OK"
 
     def _via_is_legal(self, net: str, ix: int, iy: int, lower: str, upper: str) -> bool:
         """Reject an illegal via *before* committing it (§42/§43).
@@ -1798,13 +1988,22 @@ class GridRouter:
                         return False
         return True
 
-    def _split_track(self, net, source, target):
-        """Two shortest legs on a shared intermediate track, without loops."""
+    def _split_track(self, net, source, target, offset=0):
+        """Join two shortest legs on a chosen track, without loops or overlap."""
         x, y, z = source
         u, v, _ = target
-        if min(abs(x - u), abs(y - v)) < 2:
+        horizontal = self._horizontal[z]
+        a, b = (y, v) if horizontal else (x, u)
+        if not offset and abs(a - b) < 2:
             return None
-        mid = ((x + u) // 2, (y + v) // 2, z)
+        if (abs(x - u) if horizontal else abs(y - v)) < 2:
+            return None
+        track = (a + b) // 2
+        if offset:
+            track = min(a, b) + offset if offset < 0 else max(a, b) + offset
+        mid = ((x + u) // 2, track, z) if horizontal else (track, (y + v) // 2, z)
+        if not self.in_bounds(*mid[:2]):
+            return None
         if z not in self._allowed.get(net, {z}) or self._blocked(net, self.layers[z], mid[:2]):
             return None
         first, _ = self._search(net, [source], {mid}, [mid])
@@ -1815,7 +2014,7 @@ class GridRouter:
             return None
         path = first + second[1:]
         length = sum(a[2] == b[2] for a, b in zip(path, path[1:]))
-        if length != abs(x - u) + abs(y - v) or len(set(path)) != len(path):
+        if length != abs(x - u) + abs(y - v) + 2 * abs(offset) or len(set(path)) != len(path):
             return None
         return path
 
@@ -1859,7 +2058,10 @@ class GridRouter:
             )
 
         groups = self.terminal_groups(net)
-        if reverse_terminals:
+        if isinstance(reverse_terminals, dict):
+            order = reverse_terminals[net]
+            groups = [groups[i] for i in order]
+        elif reverse_terminals:
             groups.reverse()
         if len(groups) < 2:
             return None, strand_fail  # nothing left to connect
@@ -1874,10 +2076,12 @@ class GridRouter:
         # Steiner-ish growth: attach each remaining terminal to the nearest
         # point already on the tree (§39) — never back to a single root.
         remaining = groups[1:]
-        remaining.sort(key=lambda grp: self._group_distance(grp, tree))
+        if not isinstance(reverse_terminals, dict):
+            remaining.sort(key=lambda grp: self._group_distance(grp, tree))
 
         manhattan_total = 0.0
-        search_fail = None
+        search_fail = pocketed = None
+        rail = self._rail_nodes(net)
         wps = self._wp.get(net)
         if wps:
             # Waypoints in order: first terminal -> wp1 -> wp2 ..., then on to
@@ -1885,7 +2089,10 @@ class GridRouter:
             # attaches to this tree as usual.
             src = list(groups[0])
             for i, wp in enumerate(wps):
-                path, reason = self._search(net, src, {wp}, [wp])
+                if i and self._nr[net].get("lock_path"):
+                    path, reason = self._locked_leg(net, wps[i - 1], wp)
+                else:
+                    path, reason = self._search(net, src, {wp}, [wp])
                 if path is None:
                     search_fail = RoutingFailure(
                         net=net,
@@ -1925,13 +2132,16 @@ class GridRouter:
         for grp in remaining:
             targets = set(tree)
             path = None
-            if split and len(grp) == len(tree) == 1:
-                path = self._split_track(net, grp[0], next(iter(tree)))
+            if split is not False and len(grp) == len(tree) == 1:
+                offset = 0 if split is True else split
+                path = self._split_track(net, grp[0], next(iter(tree)), offset)
             if path is None:
                 path, reason = self._search(net, grp, targets, list(targets))
             if path is None:
                 # try the other direction before declaring failure
                 path, reason = self._search(net, list(tree), set(grp), list(grp))
+            if path is None:
+                path, grp = self._other_ring_contact(net, grp, tree) or (None, grp)
             if path is None:
                 # Keep what is already connected. Returning None here threw
                 # away every terminal group attached earlier in this same
@@ -1942,7 +2152,7 @@ class GridRouter:
                 # and the failure is still reported; only the already-good
                 # geometry survives, which is what lets the rip-up sweeps and
                 # the placement feedback loop see progress instead of a cliff.
-                search_fail = RoutingFailure(
+                failed = RoutingFailure(
                     net=net,
                     cause=reason,
                     region=self._group_bbox(grp),
@@ -1950,6 +2160,13 @@ class GridRouter:
                     suggested_action=self._suggestion(reason),
                     detail=f"could not attach terminal group at {[self.to_xy(c[0], c[1]) for c in grp[:2]]}",
                 )
+                if rail.issuperset(grp):
+                    # The rail joins its own drops: one that no wire reaches
+                    # matters only if every other drop is out of reach too.
+                    self.cfg.log(2, f"  [ROUTER] {net}: rail drop left to its rail, {failed.detail}")
+                    pocketed = pocketed or failed
+                    continue
+                search_fail = failed
                 break
             self._commit_access(plan, net, grp, width)
             manhattan_total += self._group_distance(grp, tree)
@@ -1957,6 +2174,8 @@ class GridRouter:
             tree.update(path)
             tree.update(grp)
 
+        if pocketed is not None and not rail & tree:
+            search_fail = search_fail or pocketed
         failure = strand_fail or search_fail
         if search_fail is not None and not plan.segments:
             return None, failure  # nothing was connected at all
@@ -2159,17 +2378,12 @@ class GridRouter:
         dps = getattr(self.cfg, "diff_pairs", None) or []
         shs = getattr(self.cfg, "shields", None) or []
         if getattr(self.cfg, "auto_mirror", False) and not dps:
-            plan = self.ctx.metrics.get("symmetry_plan") or {}
-            used = set()
-            for a, b in plan.get("net_pairs", []):
-                if a == b or any(
-                    n in used or n not in self.ctx.nets or self.ctx.is_power_or_ground(n) for n in (a, b)
-                ):
-                    continue
-                if len(self.terminal_groups(a)) != len(self.terminal_groups(b)):
-                    continue
-                dps.append({"p": a, "n": b, "axis": "auto"})
-                used.update((a, b))
+            from mg.pair_routing import signal_pairs
+
+            for a, b in signal_pairs(self.ctx):
+                if len(self.terminal_groups(a)) == len(self.terminal_groups(b)):
+                    p, n = (b, a) if self.cfg.swap_pair_seed else (a, b)
+                    dps.append({"p": p, "n": n, "axis": "auto"})
         if not (dps or shs):
             return
         from mg.routing_intent import check_pairs_exist
@@ -2330,18 +2544,59 @@ class GridRouter:
         if abs(counts[0] - counts[1]) == 2:
             split = routes[counts.index(min(counts))][0]
             trials.extend(((pr, False, False, split), (pr, False, True, split)))
+        # If the endpoints land one column apart, an independent route
+        # cannot split inside their span. Try its nearest exterior track.
+        # For a longer skew, match the pair on two intermediate tracks.
+        can_shift = all(len(self.terminal_groups(n)) == 2 for n in (pr["p"], pr["n"]))
+        if can_shift:
+            short, long = sorted((t[1] for t in routes), key=lambda p: p.wire_length())
+            gap = long.wire_length() - short.wire_length()
+            for name in (short.net, long.net):
+                for offset in (-1, 1):
+                    trials.append((pr, False, False, {name: offset}))
+            if gap > 0.05 * long.wire_length():
+                steps = max(1, round((gap - 0.025 * long.wire_length()) / (2 * self.pitch)))
+                if steps <= 4:
+                    for offset in (-steps, steps):
+                        trials.append((pr, False, False, {short.net: offset, long.net: 0}))
+        elif max(plan.wire_length() for _, plan, _ in routes) <= 1.25 * min(
+            plan.wire_length() for _, plan, _ in routes
+        ):
+            # A diode load and a high-impedance output can have different
+            # branch points. Vary the two tree roots independently.
+            p, n = pr["p"], pr["n"]
+            size = len(self.terminal_groups(p))
+            if 3 <= size <= 5 and len(self.terminal_groups(n)) == size:
+                forward = tuple(range(size))
+                seeds = [a[i:] + a[:i] for a in (forward, forward[::-1]) for i in range(size)]
+                for order in (pr, swapped):
+                    seen = set()
+                    for a in seeds:
+                        for b in (forward, forward[::-1]):
+                            for roots in ((a, b), (b, a)):
+                                if roots not in seen:
+                                    trials.append((order, False, {p: roots[0], n: roots[1]}, None))
+                                    seen.add(roots)
+        base_length = sum(plan.wire_length() for _, plan, _ in routes)
         for pair, mirror, reverse, split in trials:
             restore(before)
             before = snapshot()
             trial, meta = self._route_pair_once(pair, mirror, reverse, split)
             if balanced(trial):
-                if sum(plan.wire_length() for _, plan, _ in trial) > 1.05 * sum(
-                    plan.wire_length() for _, plan, _ in routes
-                ):
+                extra = sum(plan.wire_length() for _, plan, _ in trial) - base_length
+                budget = 0.05 * base_length
+                if isinstance(reverse, dict) and len(trial[0][1].vias) < max(counts):
+                    # Moving a branch point by one track can cost a pitch on
+                    # both legs. Allow that only when the worst via count
+                    # decreases. The pair skew limit stays at five percent.
+                    branch_budget = 4 * (len(reverse[pr["p"]]) - 1) * self.pitch
+                    budget = max(budget, min(0.15 * base_length, branch_budget))
+                if extra > budget + _EPS:
                     continue
-                if len(trial[0][1].vias) > max(len(plan.vias) for _, plan, _ in routes):
+                if len(trial[0][1].vias) > max(counts) + (2 if can_shift and max(counts) <= 3 else 0):
                     continue
                 meta["pair"] = pr
+                meta["added_um"] = max(extra, 0.0)
                 return (trial if pair is pr else trial[::-1]), meta
         restore(original)
         return routes, info
@@ -2350,8 +2605,12 @@ class GridRouter:
         """Route p, then try its mirror image for n; independent n otherwise.
         Returns ``([(net, plan, failure), ...], info)``."""
         p, n = pr["p"], pr["n"]
+
+        def track(net):
+            return split.get(net, False) if isinstance(split, dict) else split == net
+
         self._path_log = []
-        plan_p, fail_p = self.route_net(p, reverse_terminals=reverse_terminals, split=split == p)
+        plan_p, fail_p = self.route_net(p, reverse_terminals=reverse_terminals, split=track(p))
         paths, self._path_log = self._path_log, None
         plan_n = fail_n = None
         mirrored = False
@@ -2366,7 +2625,7 @@ class GridRouter:
             plan_n, reason = self._mirror_route(pr, plan_p, paths)
             mirrored = plan_n is not None
         if not mirrored:
-            plan_n, fail_n = self.route_net(n, reverse_terminals=reverse_terminals, split=split == n)
+            plan_n, fail_n = self.route_net(n, reverse_terminals=reverse_terminals, split=track(n))
         correction = 0.0
         if (
             not self._strict
@@ -2389,18 +2648,19 @@ class GridRouter:
         }
 
     def _balance_short_run(self, first, second):
-        """Add at most one same-layer jog to correct a small residual skew.
+        """Balance a residual skew with a single clear, branch-free track change.
 
-        Keep the original straight run reserved until routing is complete.
-        Never move a branch, pin or via, add a layer change, or lengthen
-        grossly asymmetric fanouts just to meet a geometric target.
+        Search outward from the midpoint. A two-via deficit can use the next
+        layer for the replacement track. Strict H/V routes use the separate
+        track search in _route_pair instead.
         """
-        if not first or not second or first.partial or second.partial or len(first.vias) != len(second.vias):
+        if not first or not second or first.partial or second.partial:
             return 0.0
         short, long = sorted((first, second), key=lambda p: p.wire_length())
         target = long.wire_length()
         delta = target - short.wire_length()
-        if not 0.05 * target < delta <= min(0.20 * target, 20.0):
+        deficit = len(long.vias) - len(short.vias)
+        if deficit not in (0, 2) or not 0.05 * target < delta <= min(0.45 * target, 28.0):
             return 0.0
         depth = round(delta / (2 * self.pitch))
         added = 2 * depth * self.pitch
@@ -2408,66 +2668,77 @@ class GridRouter:
             return 0.0
         net = short.net
         for seg in sorted(short.segments, key=lambda s: -s.length()):
-            if seg.length() + 1e-9 < 5 * self.pitch or seg.layer not in self.layers:
+            if seg.length() + 1e-9 < 5 * self.pitch or seg.layer not in self.layers or seg.pin_escape:
                 continue
             if not (self._on_grid(seg.x1, seg.y1) and self._on_grid(seg.x2, seg.y2)):
                 continue
-            x, y = self.to_cell(seg.x1, seg.y1)
-            u, v = self.to_cell(seg.x2, seg.y2)
-            dx, dy = (u > x) - (u < x), (v > y) - (v < y)
-            length = abs(u - x) + abs(v - y)
-            if dx and dy:
-                continue
-            layer = seg.layer
-            z = self.layers.index(layer)
-            gap = self.rules.min_spacing(layer)
-            if depth * self.pitch < gap + seg.width - 1e-9:
-                continue
-            obstacles = [s.bbox() for s in short.segments if s is not seg and s.layer == layer]
-            obstacles += [via.bbox() for via in short.vias if layer in (via.lower, via.upper)]
-            obstacles += [
-                ap.footprint(self.rules.min_width(layer))
-                for ap in self.ctx.net_to_access.get(net, [])
-                if ap.layer == layer
-            ]
-            span = 4 if length >= 8 else 2
-            mid = (length - span) // 2
-            for sign in (1, -1):
-
-                def node(i, j):
-                    return x + i * dx - j * dy * sign, y + i * dy + j * dx * sign, z
-
-                # The entire bay, including the old centreline, must be clear
-                # of other branches and access metal on this net.
-                a, b = self.to_xy(*node(mid, 0)[:2]), self.to_xy(*node(mid + span, depth)[:2])
-                box = BoundingBox(min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])).inflate(
-                    gap + seg.width / 2
-                )
-                if any(box.overlaps(ob) for ob in obstacles):
+            z = self.layers.index(seg.layer)
+            choices = [z + 1, z - 1] if deficit else [z]
+            for dest in choices:
+                if dest < 0 or dest >= len(self.layers) or dest not in self._allowed.get(net, {dest}):
                     continue
-                jog = (
-                    [node(mid, j) for j in range(1, depth + 1)]
-                    + [node(i, depth) for i in range(mid + 1, mid + span + 1)]
-                    + [node(mid + span, j) for j in range(depth - 1, 0, -1)]
-                )
-                if any(
-                    not self.in_bounds(i, j)
-                    or self._blocked(net, layer, (i, j))
-                    or (i, j) in self.occ.hard[layer]
-                    for i, j, _ in jog
-                ):
-                    continue
-                path = (
-                    [node(i, 0) for i in range(mid + 1)]
-                    + jog
-                    + [node(i, 0) for i in range(mid + span, length + 1)]
-                )
-                short.segments.remove(seg)
-                self._commit_path(short, net, path, seg.width)
-                if short.manhattan_min > 1e-9:
-                    short.detour_factor = short.wire_length() / short.manhattan_min
-                return added
+                path = self._balance_bay(short, seg, z, dest, depth)
+                if path:
+                    short.segments.remove(seg)
+                    self._commit_path(short, net, path, seg.width)
+                    if short.manhattan_min > 1e-9:
+                        short.detour_factor = short.wire_length() / short.manhattan_min
+                    return added
         return 0.0
+
+    def _balance_bay(self, plan, seg, z, dest, depth):
+        """Replace part of a straight run without losing a branch or crossing a pin."""
+        net = plan.net
+        layer = self.layers[dest]
+        x, y = self.to_cell(seg.x1, seg.y1)
+        u, v = self.to_cell(seg.x2, seg.y2)
+        dx, dy = (u > x) - (u < x), (v > y) - (v < y)
+        length = abs(u - x) + abs(v - y)
+        gap = self.rules.min_spacing(layer)
+        width = max(seg.width, self.rules.min_width(layer))
+        if (dx and dy) or depth * self.pitch < gap + width - 1e-9:
+            return None
+        # A T junction in the original run must stay intact even on a free track.
+        others = [s for s in plan.segments if s is not seg and s.layer == seg.layer]
+        for other in others:
+            for px, py in ((other.x1, other.y1), (other.x2, other.y2)):
+                if (dx and py == seg.y1 and min(seg.x1,seg.x2) < px < max(seg.x1,seg.x2)) or (
+                    dy and px == seg.x1 and min(seg.y1,seg.y2) < py < max(seg.y1,seg.y2)
+                ):
+                    return None
+        metals = {seg.layer, layer}
+        obstacles = [s.bbox() for s in plan.segments if s is not seg and s.layer in metals]
+        obstacles += [via.bbox() for via in plan.vias if metals.intersection((via.lower, via.upper))]
+        obstacles += [
+            ap.footprint(self.rules.min_width(ap.layer))
+            for ap in self.ctx.net_to_access.get(net, []) if ap.layer in metals
+        ]
+        span = 4 if length >= 8 else 2
+        starts = sorted(range(1, length - span), key=lambda i: abs(2 * i + span - length))
+        for start in starts:
+            end = start + span
+            for sign in (1, -1):
+                def node(i, j, level=dest):
+                    return x + i * dx - j * dy * sign, y + i * dy + j * dx * sign, level
+
+                a, b = self.to_xy(*node(start, 0)[:2]), self.to_xy(*node(end, depth)[:2])
+                box = BoundingBox(min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))
+                if any(box.inflate(gap + width / 2).overlaps(ob) for ob in obstacles):
+                    continue
+                if z != dest:
+                    lo, hi = self.layers[min(z, dest)], self.layers[max(z, dest)]
+                    if not all(self._via_is_legal(net, *node(i, 0)[:2], lo, hi) for i in (start, end)):
+                        continue
+                jog = (
+                    [node(start, j) for j in range(int(z == dest), depth + 1)]
+                    + [node(i, depth) for i in range(start + 1, end + 1)]
+                    + [node(end, j) for j in range(depth - 1, -int(z != dest), -1)]
+                )
+                if all(self.in_bounds(i, j) and not self._blocked(net, layer, (i, j))
+                       and (i, j) not in self.occ.hard[layer] for i, j, _ in jog):
+                    return ([node(i, 0, z) for i in range(start + 1)] + jog
+                            + [node(i, 0, z) for i in range(end, length + 1)])
+        return None
 
     def _mirror_route(self, pr: dict, plan_p: RoutePlan, paths):
         """n as the mirror image of p's A* paths; ``(plan, "")`` when every
@@ -2953,6 +3224,11 @@ class GridRouter:
             if self._pairs:
                 order = self._pairs_first(order)
 
+        if getattr(self.ctx, "bridge_clearances", ()) and not self._strict and not self._wp and not self.cfg.net_rules:
+            from mg.glayout_devices import clear_bridge_bends
+
+            self.ctx.metrics["bridge_bends"] = clear_bridge_bends(self.ctx, best_plans)
+
         # publish onto the context.  clear_routing() wipes failures, so the
         # access-selection failures are re-attached afterwards — otherwise a
         # terminal that could never be reached vanished from the report.
@@ -2993,7 +3269,14 @@ class GridRouter:
         self.ctx.routing_congestion = cong
 
         if self._nr:
-            self.ctx.metrics["net_rules_applied"] = self.net_rules_report()
+            reports = self.ctx.metrics["net_rules_applied"] = self.net_rules_report()
+            for net, rep in reports.items():
+                if not all(rep.get("locked_legs", [])) and not any(f.net == net for f in self.ctx.failures):
+                    self.ctx.failures.append(RoutingFailure(
+                        net=net, cause="ROUTE_WAYPOINT", region=self.ctx.design_bbox(),
+                        suggested_action="Check the locked route against the committed wires and vias",
+                        detail="Locked segment missing", ref=f"nets.{net}.lock_path",
+                    ))
         if self.rule_warnings:
             self.ctx.metrics["net_rule_warnings"] = list(self.rule_warnings)
         routed_now = sorted(n for n, rn in self.ctx.routed_nets.items() if rn.complete)
@@ -3161,6 +3444,26 @@ def route_min_area_audit(ctx):
     return found
 
 
+def reinforce_pair(ctx, cfg):
+    """Add cross-section on a selected signal track before physical checks."""
+    if not cfg.pair_reinforce:
+        return
+    grid = 2 * ctx.rules.manufacturing_grid()
+    changes = []
+    for net, layers in cfg.pair_reinforce.items():
+        for layer, amount in layers.items():
+            width = round(amount / grid) * grid
+            segments = [
+                s for s in ctx.segments
+                if s.net == net and not s.pin_escape and s.layer == layer and s.length() > 2
+            ]
+            if not segments or not math.isclose(width, amount, rel_tol=0, abs_tol=1e-8):
+                raise ValueError(f"Missing routed segment or off-grid increment for {net} on {layer}")
+            changes.extend((s, width) for s in segments)
+    for segment, extra in changes:
+        segment.width += extra
+
+
 def realize(ctx, component, cfg: Optional[RouterConfig] = None):
     """Stage 2 (§37): turn the committed RoutePlans into real gdsfactory /
     gLayout geometry.  Nothing is drawn that is not in the context, so the
@@ -3187,7 +3490,7 @@ def realize(ctx, component, cfg: Optional[RouterConfig] = None):
 
     cache: Dict[Tuple[str, str], object] = {}
     for v in ctx.vias:
-        if v.cuts > 1 or getattr(pdk, "explicit_cuts", False):
+        if v.cuts > 1 or getattr(pdk, "explicit_cuts", False) or rules.explicit_stack(v.lower, v.upper):
             _draw_cut_array(component, pdk, rules, v)
             continue
         key = (v.lower, v.upper)
@@ -3417,6 +3720,12 @@ def _same_net_notch_fills(ctx, cfg):
         for layer, net, box in via_owned:
             routed.setdefault((layer, net), []).append(box)
         out += _same_net_step_fills(ctx, cfg, routed, owned, foreign)
+    else:
+        # Even without device step fills, a pin escape and a returning
+        # route can meet on a sub-width corner. Only consider routed pairs.
+        runs = {key: list(boxes) for key, boxes in segs.items() if len(boxes) > 1}
+        if runs:
+            out += _same_net_step_fills(ctx, cfg, runs, owned, foreign, runs_only=True)
     out += _close_pinholes(rules, out, foreign)
     if out:
         cfg.log(2, f"  [ROUTER] {len(out)} same-net notch(es) filled")
@@ -3464,7 +3773,7 @@ def _step_candidates(a, b, w):
     return [c for c in (fb, fa) if c is not None]
 
 
-def _same_net_step_fills(ctx, cfg, routed, owned, foreign):
+def _same_net_step_fills(ctx, cfg, routed, owned, foreign, *, runs_only=False):
     """Square every Z-shaped step a routed shape makes against its own net.
 
     The gap pass above only sees conductors that do NOT overlap. A via pad or
@@ -3507,8 +3816,10 @@ def _same_net_step_fills(ctx, cfg, routed, owned, foreign):
         for _round in range(3):
             changed = False
             for a in list(rboxes):
-                for b in list(mine):
+                for b in list(rboxes if runs_only else mine):
                     if a is b or not a.overlaps(b) or (id(b), id(a)) in done:
+                        continue
+                    if runs_only and (id(a), id(b)) in done:
                         continue
                     done.add((id(a), id(b)))
                     cands = _step_candidates(a, b, w)
@@ -3516,6 +3827,12 @@ def _same_net_step_fills(ctx, cfg, routed, owned, foreign):
                         continue
                     if any(_rects_cover(BoundingBox(*c), mine) for c in cands):
                         continue  # a corner is already this net's metal: no step
+                    if runs_only:
+                        # Cover just the overlap and one minimum width in
+                        # each direction. Do not fill a long bus to its far end.
+                        x, y = max(a.xmin, b.xmin), max(a.ymin, b.ymin)
+                        u, v = min(a.xmax, b.xmax), min(a.ymax, b.ymax)
+                        cands = [(x - w, y - w, u + w, v + w)]
                     for c in cands:
                         f = grid(c)
                         if any(f.overlaps(o) for o in other):

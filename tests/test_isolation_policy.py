@@ -9,7 +9,8 @@ from mg.placement_engine import PlacementConfig
 
 def test_default_and_ordinary_compatibility():
     from mg.isolation_policy import resolve_isolation
-    assert resolve_isolation().mode == 'dnwell'
+    assert resolve_isolation().mode == 'auto'
+    assert resolve_isolation().macro.guardring == 'ordinary'
     assert resolve_isolation('auto').macro.guardring == 'ordinary'
     assert resolve_isolation(macro_config={'guardring': 'ordinary'}).mode == 'auto'
     assert resolve_isolation(macro_config={'enabled': False}).mode == 'auto'

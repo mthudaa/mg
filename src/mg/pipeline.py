@@ -1,343 +1,284 @@
-"""SPICE layout generation, extraction and physical verification."""
+"""SPICE layout generation, extraction and physical verification.
 
+Reading order, outermost first:
+
+    spice_to_gds_with_checks       public entry: hierarchy, components, legacy or checked flow
+    spice_to_gds_with_checks_ctx   netlist preflight and PDK environment
+    _with_checks_ctx               layout, sign-off tools, verdict, evidence
+    spice_to_gds_ctx               DesignContext placement and routing only
+
+The first-generation shape-router flow lives in :mod:`mg.legacy_flow`.
+"""
+
+import copy
+import hashlib
 import math
-import re
 import os
-from glayout import gf180, sky130
-from glayout import rename_ports_by_orientation
-from glayout.util.snap_to_grid import component_snap_to_grid
-from glayout.util.comp_utils import align_comp_to_port
-from gdsfactory.components import rectangle
+import re
+from dataclasses import dataclass, field
+from functools import cache, partial
+from pathlib import Path
+from types import SimpleNamespace
 
-from mg.spice_parser import parse_netlist_with_pdk
-from mg.placement import placement, petakan_koneksi_net, buat_daftar_koneksi, _get_first_port
-from mg.routing import auto_router, set_pdk
-from mg.power import add_power_strips
 from mg.checks import run_drc, run_lvs, run_pex
+from mg.extraction_guard import confirm_pex
+from mg.legacy_flow import spice_to_gds as spice_to_gds, spice_to_gds_with_checks_legacy
+from mg.routing import set_pdk
+from mg.spice_parser import parse_netlist_with_pdk
 from mg.utils import write_gds_foundry
 
 
-def spice_to_gds(netlist_input, mode="analog", add_labels=True, run_checks=False, gds_path=None):
-    if not netlist_input or not isinstance(netlist_input, str):
+def _select_macro(profile, macro_config, placement_config, isolation):
+    """Resolve macro and isolation settings. Ring modes a PDK does not qualify are refused."""
+    from mg.isolation_policy import resolve_isolation
+    from mg.macro import MacroConfig
+
+    selection = resolve_isolation(isolation, macro_config, placement_config)
+    macro = selection.macro
+    if profile.name == "gf180mcuD":
+        return macro, selection
+    if getattr(placement_config, "isolation_mode", None) in ("dnwell", "unified_dnwell"):
         raise ValueError(
-            f"netlist_input must be a non-empty string, got {type(netlist_input).__name__}: {netlist_input!r}"
+            f"{profile.name} does not use the GF180 placement_config.isolation_mode. "
+            "Supply isolation to spice_to_gds_with_checks to check the selected PDK."
         )
-    if ".subckt" not in netlist_input.lower():
-        raise ValueError("netlist_input has no .subckt definition — cannot generate layout")
-    config = parse_netlist_with_pdk(netlist_input, mode=mode)
+    requested = macro_config is not None and macro.enabled
+    if requested:
+        # A mode that is not qualified (such as an unsupported dnwell ring) is never downgraded.
+        if not profile.macro_guardring_modes:
+            raise ValueError(f"macro guard rings are not qualified for {profile.name}")
+        if macro.guardring not in profile.macro_guardring_modes:
+            raise ValueError(
+                f"macro guard-ring mode {macro.guardring!r} is not qualified for {profile.name} "
+                f"(qualified: {', '.join(profile.macro_guardring_modes)}); dnwell rings are "
+                "qualified only for gf180mcuD; request guardring='ordinary' explicitly"
+            )
+    if (
+        isolation is not None
+        or (selection.source != 'default' and selection.mode == 'dnwell')
+        or getattr(placement_config, 'dnwell_devices', None)
+    ):
+        raise ValueError("explicit isolation modes are qualified only for gf180mcuD")
+    if not requested:
+        macro = MacroConfig.from_dict({"enabled": False})
+        selection = resolve_isolation(macro_config=macro)
+    return macro, selection
+
+
+def _technology(netlist, profile, mode):
+    """Return the gLayout technology and the parsed netlist for a profile."""
+    if profile.is_ihp:
+        from mg.ihp_context import SG13Technology, config_for
+
+        return SG13Technology(profile), config_for(netlist, profile)
+    if not profile.glayout_pdk:
+        raise ValueError(f"No routed technology for {profile.name}")
+    from mg.glayout_devices import mapped_pdk
+
+    config = parse_netlist_with_pdk(netlist, mode=mode)
     if not config.get("components"):
         raise ValueError("Parsed netlist has 0 components — check SPICE syntax")
-
-    PDK = config["metadata"]["pdk"]
-    print(f"[PIPELINE] PDK: {PDK}")
-    if PDK == "gf180":
-        pdk = gf180
-    elif PDK == "sky130":
-        pdk = sky130
-    else:
-        raise ValueError(f"Unknown PDK: {PDK}")
-    pdk.activate()
-
-    set_pdk(pdk)
-
-    top_level, port_map = placement(config, pdk)
-
-    for dev_name in port_map:
-        if "body" in port_map[dev_name]:
-            for arah in ["N", "S", "E", "W"]:
-                if port_map[dev_name]["body"][arah].get("layer", 0) == 0:
-                    src = port_map[dev_name].get("source", {}).get(arah, {})
-                    if src.get("layer", 0) != 0:
-                        port_map[dev_name]["body"][arah] = dict(src)
-
-    top_level, vdd_strip_ports, vss_strip_ports = add_power_strips(top_level, pdk, strip_width=1.0)
-    if not vdd_strip_ports:
-        print("[WARN] No VDD strip ports created — routing may be incomplete")
-    else:
-        vport = vdd_strip_ports[0]
-        port_map["VDD_STRIP"] = {"power": {}}
-        for arah in ["N", "S", "E", "W"]:
-            port_map["VDD_STRIP"]["power"][arah] = {"param": vport, "layer": 5}
-        print(f"[POWER] VDD strip registered in port_map (port: {vport.name})")
-    if not vss_strip_ports:
-        print("[WARN] No VSS strip ports created — routing may be incomplete")
-    else:
-        vport = vss_strip_ports[0]
-        port_map["VSS_STRIP"] = {"power": {}}
-        for arah in ["N", "S", "E", "W"]:
-            port_map["VSS_STRIP"]["power"][arah] = {"param": vport, "layer": 5}
-        print(f"[POWER] VSS strip registered in port_map (port: {vport.name})")
-
-    peta_koneksi = petakan_koneksi_net(config)
-    vdd_key = next((k for k in peta_koneksi if k.upper() == "VDD"), "VDD")
-    vss_key = next((k for k in peta_koneksi if k.upper() in ("VSS", "GND")), "VSS")
-    if "VDD_STRIP" in port_map:
-        peta_koneksi.setdefault(vdd_key, []).append({"device": "VDD_STRIP", "terminal": "power"})
-        print(f"[POWER] VDD net '{vdd_key}': {len(peta_koneksi[vdd_key])} connections")
-    if "VSS_STRIP" in port_map:
-        peta_koneksi.setdefault(vss_key, []).append({"device": "VSS_STRIP", "terminal": "power"})
-        print(f"[POWER] VSS net '{vss_key}': {len(peta_koneksi[vss_key])} connections")
-    daftar_koneksi_final = buat_daftar_koneksi(peta_koneksi, port_map)
-    power_nets = [(n, len(pins)) for n, pins in daftar_koneksi_final if n.upper() in ("VDD", "VSS")]
-    print(f"[POWER] Nets in routing: {power_nets}")
-
-    top_level = auto_router(top_level, daftar_koneksi_final)
-
-    if add_labels:
-        for comp in config["components"]:
-            if comp["type"] == "device":
-                dev_name = comp["name"]
-                model = comp.get("model", "").lower()
-                prefix = "P_" if "p" in model[:2] else "N_"
-                for ref in top_level.references:
-                    if hasattr(ref, 'name') and ref.name == dev_name:
-                        if hasattr(ref, 'get_ports_list'):
-                            try:
-                                top_level.add_ports(ref.get_ports_list(), prefix=prefix)
-                            except Exception:
-                                pass
-                        break
-
-        top_level = component_snap_to_grid(rename_ports_by_orientation(top_level))
-
-        net_to_best_port = {}
-        for net_key in peta_koneksi:
-            for koneksi in peta_koneksi[net_key]:
-                dev_name = koneksi['device']
-                terminal = koneksi['terminal']
-                if terminal == "body":
-                    if net_key.upper() not in ("VDD", "VPWR", "VSS", "VGND", "GND"):
-                        continue
-                result = _get_first_port(port_map, dev_name, terminal)
-                if result is not None:
-                    net_to_best_port[net_key.upper()] = result[0]
-                    break
-
-        psize = (0.5, 0.5)
-        move_info = []
-        subcircuit_ports = config["components"][0].get("port", [])
-
-        for port_name in subcircuit_ports:
-            net_key = port_name.upper()
-            target_port = (
-                net_to_best_port.get(net_key)
-                or net_to_best_port.get(port_name.lower())
-                or net_to_best_port.get(port_name)
-            )
-
-            if target_port is not None:
-                try:
-                    name = port_name
-                    draw_layer = pdk.get_glayer("met2")
-                    draw_rect = rectangle(layer=draw_layer, size=psize, centered=True).copy()
-                    pin_rect = rectangle(layer=pdk.get_glayer("met2_pin"), size=psize, centered=True).copy()
-                    pin_rect.add_label(text=name, layer=pdk.get_glayer("met2_label"))
-                    move_info.append((draw_rect, target_port, None))
-                    move_info.append((pin_rect, target_port, None))
-                except Exception:
-                    pass
-
-        for comp, prt, alignment in move_info:
-            try:
-                alignment = ('c', 'b') if alignment is None else alignment
-                compref = align_comp_to_port(comp, prt, alignment=alignment)
-                top_level.add(compref)
-            except Exception:
-                pass
-
-        print(f"[PIPELINE] {len(move_info)} pin labels added")
-
-    top_level = top_level.flatten()
-    top_level = component_snap_to_grid(top_level)
-
-    top_level._cell.name = config["components"][0]["subcir"]
-    print(f"[PIPELINE] Done: {top_level.name}")
-
-    if run_checks:
-        _run_post_processing(top_level, gds_path, netlist_input, PDK)
-
-    return top_level
+    return mapped_pdk(profile), config
 
 
-def _run_post_processing(top_level, gds_path, netlist_input, pdk_name):
-    cell_name = top_level.name.split("$")[0]
+def _apply_routing_intent(ctx, pcfg, rcfg, profile):
+    """Pass the ``nets`` and ``power`` placement hints to the router.
 
-    workdir = os.path.dirname(os.path.abspath(gds_path)) if gds_path else os.getcwd()
-    gds_path = os.path.join(workdir, f"{cell_name}.gds")
-    write_gds_foundry(top_level, gds_path)
-    print(f"[CHECKS] GDS written to {gds_path}")
-
-    if pdk_name == "gf180":
-        os.environ.setdefault("PDK", "gf180mcuD")
-        os.environ.setdefault("STD_CELL_LIBRARY", "gf180mcu_fd_sc_mcu7t5v0")
-    elif pdk_name == "sky130":
-        os.environ.setdefault("PDK", "sky130A")
-        os.environ.setdefault("STD_CELL_LIBRARY", "sky130_fd_sc_hd")
-
-    os.environ.setdefault("PDK_ROOT", os.path.expanduser("~/.volare"))
-    os.environ.setdefault("PDKPATH", f"{os.environ['PDK_ROOT']}/{os.environ['PDK']}")
-
-    print("=" * 60)
-    print("[CHECKS] Running DRC...")
-    print("=" * 60)
-    try:
-        drc_result = run_drc(gds_path, cell_name=cell_name, engine="magic", workdir=workdir)
-        print(drc_result["log"][-2000:] if len(drc_result["log"]) > 2000 else drc_result["log"])
-        if drc_result["clean"]:
-            print("[CHECKS] DRC: CLEAN")
-        else:
-            print(f"[CHECKS] DRC: ERRORS FOUND (report: {drc_result['report_path']})")
-    except Exception as e:
-        print(f"[CHECKS] DRC skipped: {e}")
-
-    if netlist_input:
-        print("=" * 60)
-        print("[CHECKS] Running LVS...")
-        print("=" * 60)
-        netlist_path = os.path.join(workdir, f"{cell_name}.spice")
-        with open(netlist_path, "w") as f:
-            f.write(netlist_input)
-        try:
-            lvs_result = run_lvs(gds_path, netlist_path, cell_name=cell_name, workdir=workdir)
-            print(lvs_result["log"][-2000:] if len(lvs_result["log"]) > 2000 else lvs_result["log"])
-            if lvs_result["match"]:
-                print("[CHECKS] LVS: MATCH")
-            else:
-                print(f"[CHECKS] LVS: MISMATCH (report: {lvs_result['report_path']})")
-        except Exception as e:
-            print(f"[CHECKS] LVS skipped: {e}")
-
-    print("=" * 60)
-    print("[CHECKS] Running PEX...")
-    print("=" * 60)
-    try:
-        pex_result = run_pex(gds_path, cell_name=cell_name, mode=2, workdir=workdir)
-        print(pex_result["log"][-2000:] if len(pex_result["log"]) > 2000 else pex_result["log"])
-        if pex_result["pex_path"]:
-            print(f"[CHECKS] PEX done: {pex_result['pex_path']} ({pex_result['mode']})")
-        else:
-            print("[CHECKS] PEX: no output produced")
-    except Exception as e:
-        print(f"[CHECKS] PEX skipped: {e}")
-
-
-def spice_to_gds_with_checks_legacy(netlist_input, gds_path=None, mode="analog", add_labels=True):
-    """Full flow: SPICE → GDS + DRC + LVS + PEX.
-
-    All output files are placed in a directory named after the cell
-    (e.g. ``ota_5t/``).
-
-    Args:
-        netlist_input: SPICE subcircuit netlist string.
-        gds_path: Output GDS path (default: ``<cell_name>/<cell_name>.gds``).
-        mode: Layout mode (default "analog").
-        add_labels: Add pin labels (default True).
-
-    Returns:
-        dict: {
-            "outdir": str,       output directory path
-            "gds_path": str,     GDS file path
-            "svg_path": str,     SVG preview path
-            "cell_name": str,
-            "drc": dict from run_drc(),
-            "lvs": dict from run_lvs(),
-            "pex": dict from run_pex(),
-            "all_pass": bool   (True if DRC+LVS+PEX all pass)
-        }
+    Every caller that supplies hints (layout.generate, flow.run,
+    layout.optimize, the Python API) gets them. An explicit RouterConfig value
+    wins over the hints file. Returns the locked slots and the compact flag.
     """
-    import re
+    from mg import routing_intent as intent
+    from mg.adaptive_hv import manual_hints
 
-    cell = re.search(r'\.subckt\s+(\S+)', netlist_input)
-    cell_name = cell.group(1) if cell else "top"
+    hints = pcfg.hints = manual_hints(getattr(pcfg, "hints", None) or {})
+    locked = hints.get("fixed")
+    compact = hints.get("placement_style") == "compact"
+    if locked or compact:
+        if rcfg.adaptive_access and profile.name == "sky130A":
+            ctx.rules = ctx.rules.with_deck_pads()
+        rcfg.direction_mode = "strict"
+        # Re-running the same fixed floorplan cannot widen a blocked channel.
+        if compact or set(locked) == set(ctx.devices):
+            pcfg.trial_route = False
+            pcfg.refine_passes = 0
+    nets = hints.get("nets")
+    if nets:
+        if not rcfg.net_rules:
+            rcfg.net_rules = intent.validate_net_rules(nets, rcfg.routing_layers) or None
+        _, pairs, shields = intent.split_nets(nets)
+        if pairs and not getattr(rcfg, "diff_pairs", None):
+            rcfg.diff_pairs = intent.validate_diff_pairs(pairs)
+        if shields and not getattr(rcfg, "shields", None):
+            rcfg.shields = intent.validate_shields(shields, rcfg.routing_layers)
+    if hints.get("power") and not rcfg.power:
+        rcfg.power = intent.validate_power(hints["power"])
+    if rcfg.net_rules:
+        intent.check_nets_exist(rcfg.net_rules, ctx.nets)  # HINT_NET_UNKNOWN, before any layout work
+    if getattr(rcfg, "diff_pairs", None) or getattr(rcfg, "shields", None):
+        intent.check_pairs_exist(rcfg.diff_pairs, rcfg.shields, ctx)  # HINT_DIFF_PAIR/SHIELD_INVALID
+    return locked, compact
 
-    from mg.output_paths import new_run_directory
 
-    outdir = (
-        os.path.dirname(os.path.abspath(gds_path))
-        if gds_path
-        else str(new_run_directory("layouts", cell_name))
+def _apply_power_policy(ctx, rcfg, rail_layer):
+    """Validate the supply layer. Returns (power settings, 4-sided ring or None, layer)."""
+    from mg.routing_policy import metal
+
+    power = dict(rcfg.power or {})
+    rail_layer = power.get("layer") or rail_layer
+    rail_layer = metal(rail_layer) if rail_layer is not None else rcfg.supply_rail_layer
+    if not ctx.rules.has_layer(rail_layer):
+        raise ValueError(f'supply rail layer unavailable in PDK: {rail_layer}')
+    rcfg.supply_rail_layer = rail_layer
+    rcfg.validate_layers(ctx.rules)
+    if power:
+        _check_power_rules(ctx.rules, power, rail_layer)
+    ring = power.get("ring") or {}
+    return power, ring if ring.get("sides") == 4 else None, rail_layer
+
+
+def _register_macro_supplies(ctx, macro):
+    from mg.design_context import Net
+
+    for role, name in macro.supplies.items():
+        net = ctx.nets.setdefault(name, Net(name=name))
+        if role == "power":
+            net.is_power = True
+            ctx.power_nets.add(name)
+        else:
+            net.is_ground = True
+            ctx.ground_nets.add(name)
+
+
+def _reserve_rail_margin(ctx, pcfg, rcfg, power, ring, rail_layer):
+    """Widen the router grid for rails. A macro frame reserves its own (plan_macro_bounds)."""
+    from mg.power import edge_rail_margin, ring_outer_offset
+    from mg.router import routing_pitch
+
+    if not ring:
+        rcfg.margin = edge_rail_margin(ctx, power, routing_pitch(ctx, rcfg), rcfg.margin)
+        return
+    # The grid must hold the outermost ring and its via drops.
+    need = (
+        ring_outer_offset(ctx, ctx.rules, power, rail_layer)
+        + ctx.rules.via_footprint(rcfg.access_layer, rail_layer) / 2.0
+        + 2.0 * ctx.rules.min_spacing(rail_layer)
     )
-    os.makedirs(outdir, exist_ok=True)
-
-    gds_path = gds_path or os.path.join(outdir, f"{cell_name}.gds")
-    svg_path = os.path.join(outdir, f"{cell_name}.svg")
-
-    # 1. Generate layout
-    result = spice_to_gds(netlist_input, mode=mode, add_labels=add_labels)
-    write_gds_foundry(result, gds_path)
-
-    # SVG preview
-    try:
-        import gdstk
-
-        lib = gdstk.read_gds(gds_path)
-        lib.top_level()[0].write_svg(svg_path)
-        bb = lib.top_level()[0].bounding_box()
-        print(f"  Size: {bb[1][0] - bb[0][0]:.0f} x {bb[1][1] - bb[0][1]:.0f} um")
-    except Exception:
-        svg_path = None
-    print(f"[PIPELINE] Output: {outdir}/")
-
-    # 2. DRC
-    print("=" * 60)
-    print("[CHECKS] DRC...")
-    print("=" * 60)
-    try:
-        drc = run_drc(gds_path, cell_name=cell_name, workdir=outdir)
-    except Exception as e:
-        drc = {"clean": False, "summary": f"DRC ERROR: {e}"}
-    print(f"  {drc.get('summary', '?')}")
-
-    # 3. LVS
-    print("=" * 60)
-    print("[CHECKS] LVS...")
-    print("=" * 60)
-    try:
-        lvs = run_lvs(gds_path, netlist_content=netlist_input, cell_name=cell_name, workdir=outdir)
-    except Exception as e:
-        lvs = {"match": False, "summary": {"message": f"LVS ERROR: {e}"}}
-    lvs_msg = "MATCH" if lvs.get("match") else "MISMATCH"
-    print(f"  LVS: {lvs_msg}")
-
-    # 4. PEX
-    print("=" * 60)
-    print("[CHECKS] PEX...")
-    print("=" * 60)
-    try:
-        pex = run_pex(gds_path, cell_name=cell_name, mode=2, workdir=outdir)
-    except Exception as e:
-        pex = {"pex_path": None, "summary": f"PEX ERROR: {e}"}
-    print(f"  PEX: {pex.get('summary', '?')}")
-
-    all_pass = drc.get("clean", False) and lvs.get("match", False) and pex.get("pex_path") is not None
-    print(f"\n{'=' * 60}")
-    print(f"  RESULT: {'ALL PASS' if all_pass else 'SOME CHECKS FAILED'}")
-    print(f"{'=' * 60}")
-
-    return {
-        "outdir": outdir,
-        "gds_path": gds_path,
-        "svg_path": svg_path,
-        "cell_name": cell_name,
-        "drc": drc,
-        "lvs": lvs,
-        "pex": pex,
-        "all_pass": all_pass,
-    }
+    if need > rcfg.margin:
+        rcfg.margin = need
+        pcfg.routing_pitch_um = routing_pitch(ctx, rcfg)
 
 
-# ══════════════════════════════════════════════════════════════════════
-#  DesignContext flow (§84)
-#
-#      SPICE -> parser -> DesignContext -> analog placement
-#            <-> trial routing / feedback
-#            -> DRC-aware router -> internal connectivity check
-#            -> gdsfactory geometry -> GDS -> DRC/LVS
-#
-#  ``spice_to_gds`` above is untouched so existing scripts keep running;
-#  this is the repaired path and it returns the context alongside the
-#  component so callers can inspect what actually happened.
-# ══════════════════════════════════════════════════════════════════════
+@dataclass
+class _PreRoute:
+    """Everything drawn between placement and routing: frame, rails, well contacts, fixed shapes.
+
+    The placer calls this once per trial. ``rails`` keeps the last result.
+    """
+
+    pdk: object
+    profile: object
+    macro: object
+    interface_source: dict
+    pcfg: object
+    rcfg: object
+    power: dict
+    ring: dict | None
+    rail_layer: str
+    power_rails: bool
+    fixed: dict | None
+    verbosity: int
+    rails: dict = field(default_factory=lambda: {"rails": [], "drops": 0})
+
+    def __call__(self, ctx, component):
+        core = ctx.design_bbox()
+        if self.macro.enabled:
+            from mg.macro import plan_macro_bounds
+
+            plan_macro_bounds(ctx, component, self.pdk, self.macro, self.rcfg)
+        if self.power_rails:
+            from mg.power import add_power_rails
+
+            self.rails = add_power_rails(
+                ctx,
+                component,
+                self.pdk,
+                rail_layer=self.rail_layer,
+                access_layer=self.rcfg.access_layer,
+                verbosity=self.verbosity,
+                bbox=core,
+                router_config=self.rcfg,
+                ring=self.ring,
+                **{k: self.power[k] for k in ("rail_width", "margin", "drop_pitch") if k in self.power},
+            )
+        if self.macro.enabled:
+            from mg.macro import prepare_macro
+
+            prepare_macro(ctx, component, self.pdk, self.macro, self.rcfg)
+            ctx.macro_interface["dut"] = self.interface_source
+        elif self.profile.name == "gf180mcuD" and self.pcfg.resolved_dnwell_devices:
+            self.contact_islands(ctx, component)
+        if self.fixed is not None:
+            from mg import fixed_geometry
+
+            origin = ctx.macro_bbox if self.macro.enabled and ctx.macro_bbox is not None else None
+            offset = (origin.xmin, origin.ymin) if origin else (0.0, 0.0)
+            fixed_geometry.register_obstacles(ctx, self.fixed, offset)
+            # Shapes that carry a net join its rail.
+            fixed_geometry.plan_connections(ctx, self.fixed, self.rails, offset)
+
+    def contact_islands(self, ctx, component):
+        """Without a macro frame, isolated NMOS islands still need well and substrate contacts."""
+        from mg.macro_guardring import _device_dnwell_connections
+
+        if len(ctx.power_nets) != 1 or len(ctx.ground_nets) != 1:
+            raise ValueError("isolated NMOS without macro framing requires one explicit power and ground net")
+        contacts = SimpleNamespace(
+            guardring="ordinary",
+            supplies={"power": next(iter(ctx.power_nets)), "ground": next(iter(ctx.ground_nets))},
+        )
+        ctx.metrics["isolation_contacts"] = _device_dnwell_connections(
+            ctx, component, self.pdk, contacts, self.rcfg
+        )
+
+
+def _verify_connectivity(ctx):
+    """Internal OPEN / SHORT check. Prints the first few findings of each type."""
+    from mg import connectivity
+
+    result = connectivity.verify(ctx)
+    print(
+        f"[VERIFY] internal connectivity: {'CLEAN' if result['clean'] else 'ISSUES'} — "
+        f"opens={result['opens']} shorts={result['shorts']} "
+        f"drc={result['drc']} "
+        f"missing={result['missing_access']}"
+    )
+    for label, key in (
+        ("NO ACCESS POINT", "missing_access_details"),
+        ("SHORT", "short_details"),
+        ("OPEN", "open_details"),
+    ):
+        for detail in result[key][:5]:
+            print(f"[VERIFY] {label}: {detail}")
+    return result
+
+
+def _finish_macro(ctx, top, profile, locked):
+    """Move the macro to its origin and draw the PDK boundary."""
+    from mg.adaptive_hv import check_anchors
+    from mg.macro_transform import normalize_macro
+
+    top = normalize_macro(ctx, top)
+    if locked:
+        check_anchors(ctx, locked)
+    boundary = profile.data.get("macro", {}).get("boundary_layer")
+    if not boundary or len(boundary) != 2:
+        raise ValueError("PDK has no qualified macro boundary layer")
+    bb = ctx.macro_bbox
+    top.add_polygon([(0, 0), (bb.width, 0), (bb.width, bb.height), (0, bb.height)], layer=tuple(boundary))
+    ctx.macro_interface["boundary_layer"] = list(boundary)
+    ctx.macro_interface["orientations"] = list(profile.macro_orientations)
+    return top
 
 
 def spice_to_gds_ctx(
@@ -375,71 +316,36 @@ def spice_to_gds_ctx(
         dict with keys ``component``, ``context``, ``verification``,
         ``metrics``.  Nothing is reported as passing that was not measured.
     """
-    import glayout as _glayout
     from glayout.util.snap_to_grid import component_snap_to_grid
-    from mg import pdk_profile
+    from mg import fixed_geometry as _fixed
+    from mg import pair_routing, pdk_profile
+    from mg.adaptive_hv import AdaptiveHVRouter, check_anchors, fixed_frame
+    from mg.isolation_policy import isolation_report
+    from mg.macro import MacroConfig, frame_margin, resolve_interface
+    from mg.placement_engine import PlacementConfig, place, place_with_routability
+    from mg.glayout_devices import bridge_clearances, bridge_routed
+    from mg.router import GridRouter, RouterConfig, realize, reinforce_pair, routing_pitch
     from mg.spice_parser import build_design_context
-    from mg.placement_engine import PlacementConfig, place_with_routability
-    from mg.router import GridRouter, RouterConfig, realize
-    from mg import connectivity as _conn
 
     if not netlist_input or ".subckt" not in netlist_input.lower():
         raise ValueError("netlist_input has no .subckt definition")
 
-    from mg.macro import MacroConfig, resolve_interface
-
+    # 1. Process, macro frame and isolation
     profile = pdk_profile.for_netlist(netlist_input, pdk)
-    from mg import fixed_geometry as _fixed
-
     macro_config, fixed_geometry = _fixed.pull(macro_config, fixed_geometry)
+    macro_config, isolation = fixed_frame(profile, placement_config, macro_config, isolation)
     fixed = _fixed.normalize(fixed_geometry, profile) if fixed_geometry is not None else None
-    from mg.isolation_policy import resolve_isolation
-
-    selection = resolve_isolation(isolation, macro_config, placement_config)
-    macro = selection.macro
-    if profile.name != "gf180mcuD":
-        if macro_config is not None and macro.enabled:
-            # An explicit macro request on a non-GF180 PDK: only the ring
-            # modes the profile qualifies are accepted. A mode that is not
-            # qualified (dnwell, including the default) is refused, never
-            # downgraded.
-            if not profile.macro_guardring_modes:
-                raise ValueError(f"macro guard rings are not qualified for {profile.name}")
-            if macro.guardring not in profile.macro_guardring_modes:
-                raise ValueError(
-                    f"macro guard-ring mode {macro.guardring!r} is not qualified for {profile.name} "
-                    f"(qualified: {', '.join(profile.macro_guardring_modes)}); dnwell rings are "
-                    "qualified only for gf180mcuD; request guardring='ordinary' explicitly"
-                )
-        if (
-            isolation is not None
-            or (selection.source != 'default' and selection.mode == 'dnwell')
-            or getattr(placement_config, 'dnwell_devices', None)
-        ):
-            raise ValueError("explicit isolation modes are qualified only for gf180mcuD")
-        if not (macro_config is not None and macro.enabled):
-            macro = MacroConfig.from_dict({"enabled": False})
-            selection = resolve_isolation(macro_config=macro)
+    macro, selection = _select_macro(profile, macro_config, placement_config, isolation)
     original_netlist = netlist_input
     interface_source = {}
     if macro.enabled:
         netlist_input, interface_source = resolve_interface(netlist_input, macro)
         macro = MacroConfig.from_dict(interface_source["config"])
-    if profile.is_ihp:
-        from mg.ihp_context import SG13Technology, config_for
 
-        pdk = SG13Technology(profile)
-        config = config_for(netlist_input, profile)
-    elif profile.glayout_pdk:
-        config = parse_netlist_with_pdk(netlist_input, mode=mode)
-        if not config.get("components"):
-            raise ValueError("Parsed netlist has 0 components — check SPICE syntax")
-        pdk = getattr(_glayout, profile.glayout_pdk)
-    else:
-        raise ValueError(f"No routed technology for {profile.name}")
+    # 2. Netlist to design context
+    pdk, config = _technology(netlist_input, profile, mode)
     pdk.activate()
     set_pdk(pdk)
-
     ctx = build_design_context(config, pdk, profile=profile)
     print(
         f"[PIPELINE] {ctx.name}: {len(ctx.devices)} devices, "
@@ -448,198 +354,80 @@ def spice_to_gds_ctx(
     for g in ctx.matching_groups.values():
         print(f"[CONSTRAINT] {g.kind}: {g.devices}")
 
-    import copy
-
+    # 3. Placement and routing settings, on private copies
     pcfg = copy.copy(placement_config or PlacementConfig(verbosity=verbosity))
     if profile.name == "gf180mcuD":
         pcfg.isolation_mode = selection.mode
         pcfg.with_dnwell = selection.mode == "dnwell"
         pcfg.substrate_ground = macro.supplies['ground'] if macro.enabled else None
     rcfg = copy.copy(router_config or RouterConfig.for_profile(profile, verbosity=verbosity))
-    # ``nets`` / ``power`` sections of the placement hints (a hints file or
-    # dict) are routing intent: they reach the router and the power builder
-    # here, so every caller that passes hints (layout.generate, flow.run,
-    # layout.optimize, the Python API) gets them. An explicit RouterConfig
-    # value wins over the hints file.
-    _h = getattr(pcfg, "hints", None) or {}
-    if _h.get("nets") and not rcfg.net_rules:
-        from mg.routing_intent import validate_net_rules
-
-        rcfg.net_rules = validate_net_rules(_h["nets"], rcfg.routing_layers) or None
-    if _h.get("nets"):
-        from mg.routing_intent import split_nets, validate_diff_pairs, validate_shields
-
-        _, _dp, _sh = split_nets(_h["nets"])
-        if _dp and not getattr(rcfg, "diff_pairs", None):
-            rcfg.diff_pairs = validate_diff_pairs(_dp)
-        if _sh and not getattr(rcfg, "shields", None):
-            rcfg.shields = validate_shields(_sh, rcfg.routing_layers)
-    if _h.get("power") and not rcfg.power:
-        from mg.routing_intent import validate_power
-
-        rcfg.power = validate_power(_h["power"])
-    if rcfg.net_rules:
-        from mg.routing_intent import check_nets_exist
-
-        check_nets_exist(rcfg.net_rules, ctx.nets)  # HINT_NET_UNKNOWN, before any layout work
-    if getattr(rcfg, "diff_pairs", None) or getattr(rcfg, "shields", None):
-        from mg.routing_intent import check_pairs_exist
-
-        check_pairs_exist(rcfg.diff_pairs, rcfg.shields, ctx)  # HINT_DIFF_PAIR/SHIELD_INVALID
-    power_cfg = dict(rcfg.power or {})
-    from mg.routing_policy import metal
-
-    if power_cfg.get("layer"):
-        rail_layer = power_cfg["layer"]
-    rail_layer = metal(rail_layer) if rail_layer is not None else rcfg.supply_rail_layer
-    if not ctx.rules.has_layer(rail_layer):
-        raise ValueError(f'supply rail layer unavailable in PDK: {rail_layer}')
-    rcfg.supply_rail_layer = rail_layer
-    rcfg.validate_layers(ctx.rules)
-    if power_cfg:
-        _check_power_rules(ctx.rules, power_cfg, rail_layer)
-    ring_cfg = power_cfg.get("ring") if (power_cfg.get("ring") or {}).get("sides") == 4 else None
-    from mg.router import routing_pitch
-
+    locked, compact_cells = _apply_routing_intent(ctx, pcfg, rcfg, profile)
+    rcfg.balance_pairs = not (locked or compact_cells)
+    power, ring, rail_layer = _apply_power_policy(ctx, rcfg, rail_layer)
     pcfg.routing_pitch_um = routing_pitch(ctx, rcfg)
     ctx.metrics['routing_policy'] = {**rcfg.layer_policy(), 'supply_rail_layer': rail_layer}
-
-    rails = {"rails": [], "drops": 0}
     if macro.enabled:
-        from mg.design_context import Net
-
-        for role, net in macro.supplies.items():
-            ctx.nets.setdefault(net, Net(name=net))
-            if role == "power":
-                ctx.nets[net].is_power = True
-                ctx.power_nets.add(net)
-            else:
-                ctx.nets[net].is_ground = True
-                ctx.ground_nets.add(net)
-
-    if ring_cfg and power_rails and not macro.enabled:
-        # (a macro frame is sized for the ring in macro.plan_macro_bounds)
-        # the router grid must hold the outermost ring and its via drops
-        from mg.power import ring_outer_offset
-
-        need = (
-            ring_outer_offset(ctx, ctx.rules, power_cfg, rail_layer)
-            + ctx.rules.via_footprint(rcfg.access_layer, rail_layer) / 2.0
-            + 2.0 * ctx.rules.min_spacing(rail_layer)
-        )
-        if need > rcfg.margin:
-            rcfg.margin = need
-            pcfg.routing_pitch_um = routing_pitch(ctx, rcfg)
-    if power_cfg:
-        ctx.metrics["power_intent"] = {"ring_sides": 4 if ring_cfg else 2, **power_cfg}
-
-    def before_route(c, component):
-        nonlocal rails
-        core = c.design_bbox()
-        if macro.enabled:
-            from mg.macro import plan_macro_bounds
-
-            plan_macro_bounds(c, component, pdk, macro, rcfg)
-        if power_rails:
-            from mg.power import add_power_rails
-
-            rails = add_power_rails(
-                c,
-                component,
-                pdk,
-                rail_layer=rail_layer,
-                access_layer=rcfg.access_layer,
-                verbosity=verbosity,
-                bbox=core,
-                router_config=rcfg,
-                ring=ring_cfg,
-                **{k: power_cfg[k] for k in ("rail_width", "margin", "drop_pitch") if k in power_cfg},
-            )
-        if macro.enabled:
-            from mg.macro import prepare_macro
-
-            prepare_macro(c, component, pdk, macro, rcfg)
-            c.macro_interface["dut"] = interface_source
-        elif profile.name == "gf180mcuD" and pcfg.resolved_dnwell_devices:
-            # Compatibility layouts still need the well/substrate contacts
-            # of any requested or independently biased NMOS islands.
-            from types import SimpleNamespace
-            from mg.macro_guardring import _device_dnwell_connections
-
-            if len(c.power_nets) != 1 or len(c.ground_nets) != 1:
-                raise ValueError(
-                    "isolated NMOS without macro framing requires one explicit power and ground net"
-                )
-            contact_config = SimpleNamespace(
-                guardring="ordinary",
-                supplies={"power": next(iter(c.power_nets)), "ground": next(iter(c.ground_nets))},
-            )
-            c.metrics["isolation_contacts"] = _device_dnwell_connections(
-                c, component, pdk, contact_config, rcfg
-            )
-        if fixed is not None:
-            origin = c.macro_bbox if macro.enabled and c.macro_bbox is not None else None
-            off = (origin.xmin, origin.ymin) if origin else (0.0, 0.0)
-            _fixed.register_obstacles(c, fixed, off)
-            _fixed.plan_connections(c, fixed, rails, off)  # net-carrying shapes join their rail
+        _register_macro_supplies(ctx, macro)
+        pcfg.frame_margin = cache(partial(frame_margin, ctx, pdk, macro, rcfg))
+    elif power_rails:
+        _reserve_rail_margin(ctx, pcfg, rcfg, power, ring, rail_layer)
+    placed_pins = any("offset" in spec for spec in macro.pins.values())
+    if (fixed is not None or macro.enabled and (macro.outline or placed_pins)) and not pcfg.hints:
+        # The caller counts on the outline, so wider rows gain nothing and may
+        # not fit. Hints decide for themselves: a manual edit keeps its rows.
+        pcfg.row_packing = False
+    if power:
+        ctx.metrics["power_intent"] = {"ring_sides": 4 if ring else 2, **power}
 
     if place_only:
-        from mg.placement_engine import place
-
-        top = place(ctx, pdk, pcfg)
         return {
-            "component": top,
+            "component": place(ctx, pdk, pcfg),
             "context": ctx,
             "verification": None,
             "metrics": dict(ctx.metrics),
             "placement_only": True,
         }
 
+    # 4. Place, route and check connectivity
+    before_route = _PreRoute(
+        pdk,
+        profile,
+        macro,
+        interface_source,
+        pcfg,
+        rcfg,
+        power,
+        ring,
+        rail_layer,
+        power_rails,
+        fixed,
+        verbosity,
+    )
     top, feedback = place_with_routability(ctx, pdk, pcfg, rcfg, before_route=before_route)
-
-    router = GridRouter(ctx, rcfg)
-    result = router.run()
+    if locked:
+        check_anchors(ctx, locked)
+    ctx.bridge_clearances = bridge_clearances(ctx, pdk)
+    result = pair_routing.route(ctx, rcfg, AdaptiveHVRouter if locked or compact_cells else GridRouter)
+    if locked:
+        check_anchors(ctx, locked)
+    reinforce_pair(ctx, rcfg)
     realize(ctx, top, rcfg)
+    bridges = bridge_routed(ctx, top, pdk)
+    if bridges is not None:
+        ctx.metrics["finger_bridges"] = bridges
+    verification = _verify_connectivity(ctx) if verify else None
 
-    verification = None
-    if verify:
-        verification = _conn.verify(ctx)
-        status = "CLEAN" if verification["clean"] else "ISSUES"
-        print(
-            f"[VERIFY] internal connectivity: {status} — "
-            f"opens={verification['opens']} shorts={verification['shorts']} "
-            f"drc={verification['drc']} "
-            f"missing={verification['missing_access']}"
-        )
-        for d in verification["missing_access_details"][:5]:
-            print(f"[VERIFY] NO ACCESS POINT: {d}")
-        for d in verification["short_details"][:5]:
-            print(f"[VERIFY] SHORT: {d}")
-        for d in verification["open_details"][:5]:
-            print(f"[VERIFY] OPEN: {d}")
-
+    # 5. Final geometry
     if add_labels:
         _add_pin_labels(ctx, top, pdk)
-
     top = top.flatten()
     if macro.enabled:
-        from mg.macro_transform import normalize_macro
-
-        top = normalize_macro(ctx, top)
-        boundary = profile.data.get("macro", {}).get("boundary_layer")
-        if not boundary or len(boundary) != 2:
-            raise ValueError("PDK has no qualified macro boundary layer")
-        bb = ctx.macro_bbox
-        top.add_polygon([(0, 0), (bb.width, 0), (bb.width, bb.height), (0, bb.height)], layer=tuple(boundary))
-        ctx.macro_interface["boundary_layer"] = list(boundary)
-        ctx.macro_interface["orientations"] = list(profile.macro_orientations)
+        top = _finish_macro(ctx, top, profile, locked)
     top = component_snap_to_grid(top)
     if fixed is not None:
         # after the snap so the manifest rectangles are drawn exactly, in the final frame
         ctx.metrics["fixed_geometry"] = _fixed.draw(top, fixed, pdk)
     top._cell.name = ctx.name
-
-    from mg.isolation_policy import isolation_report
 
     measured_isolation = isolation_report(ctx, top, pdk, selection, pcfg)
     ctx.metrics["isolation"] = measured_isolation
@@ -654,7 +442,7 @@ def spice_to_gds_ctx(
         "metrics": metrics,
         "feedback": feedback,
         "router_result": result,
-        "power_rails": rails,
+        "power_rails": before_route.rails,
         "isolation": measured_isolation,
         "macro_config": macro.as_dict(),
         "macro_interface": ctx.macro_interface,
@@ -870,10 +658,21 @@ def spice_to_gds_with_checks_ctx(
 
     spec = validate_layout_netlist(netlist_input, profile)
     if (
-        mode == "analog" and add_labels and power_rails
-        and all(value is None for value in (
-            placement_config, router_config, macro_config, fixed_geometry, rail_layer, isolation, after_route
-        ))
+        mode == "analog"
+        and add_labels
+        and power_rails
+        and all(
+            value is None
+            for value in (
+                placement_config,
+                router_config,
+                macro_config,
+                fixed_geometry,
+                rail_layer,
+                isolation,
+                after_route,
+            )
+        )
         and (needs_capacitor_placement(spec) or needs_body_domains(spec, profile))
     ):
         placement_config = {"routing_style": "hybrid"}
@@ -917,7 +716,9 @@ def _apply_signoff_verdict(r):
     signoff = r.get("drc_signoff") or {}
     drc_ok = bool(r["drc"].get("clean")) and signoff.get("verdict") == "PASS"
     fixed_ok = (r.get("fixed_geometry_check") or {}).get("status", "PASS") == "PASS"
-    r["all_pass"] = bool(drc_ok and r["lvs"].get("match") and internal_ok and fixed_ok)
+    rules = getattr(r.get("context"), "metrics", {}).get("net_rules_applied", {})
+    locked_ok = all(all(report.get("locked_legs", [])) for report in rules.values())
+    r["all_pass"] = bool(drc_ok and r["lvs"].get("match") and internal_ok and fixed_ok and locked_ok)
     # KLayout deep-only markers: informational for library cells (the verdict
     # is flat), an error entry when they sit in designer cells (all_pass is
     # already False then). all_pass is decided above and not changed here.
@@ -925,6 +726,269 @@ def _apply_signoff_verdict(r):
 
     r["issues"] = deep_discrepancy_issues(signoff)
     return signoff, drc_ok, internal_ok
+
+
+def _output_paths(netlist, gds_path, outdir):
+    """Resolve and create the output directory. Returns (cell name, directory, GDS path)."""
+    from mg.macro import validate_identifier
+
+    cell = re.search(r'^\s*\.subckt\s+(\S+)', netlist, re.I | re.M)
+    cell_name = cell.group(1) if cell else "top"
+    validate_identifier(cell_name, 'cell name')
+    if outdir is None and gds_path:
+        outdir = os.path.dirname(os.path.abspath(gds_path))
+    elif outdir is None:
+        from mg.output_paths import new_run_directory
+
+        outdir = new_run_directory("layouts", cell_name)
+    outdir = os.path.abspath(os.path.expanduser(str(outdir)))
+    os.makedirs(outdir, exist_ok=True)
+    return cell_name, outdir, gds_path or os.path.join(outdir, f"{cell_name}.gds")
+
+
+def _normalize_placement(profile, placement_config, isolation):
+    """Expand isolation and manual hints without modifying the caller's object."""
+    from mg.adaptive_hv import cell_placement, manual_hints
+    from mg.unified_layout import isolation_hints
+
+    placement_config = isolation_hints(profile, placement_config, isolation)
+    if cell_placement(placement_config):
+        from mg.placement_engine import PlacementConfig
+
+        return PlacementConfig(hints=manual_hints(placement_config))
+    if getattr(placement_config, "hints", None):
+        placement_config = copy.copy(placement_config)
+        placement_config.hints = manual_hints(placement_config.hints)
+    return placement_config
+
+
+def _write_preview(gds_path, svg_path):
+    """Write an SVG of the top cell. A failed preview does not fail the layout."""
+    try:
+        import gdstk
+
+        top = gdstk.read_gds(gds_path).top_level()[0]
+        top.write_svg(svg_path)
+        bb = top.bounding_box()
+        print(f"  Size: {bb[1][0] - bb[0][0]:.0f} x {bb[1][1] - bb[0][1]:.0f} um")
+    except Exception:
+        return None
+    return svg_path
+
+
+def _run_signoff_tools(r, netlist_path, profile, *, native, pex_mode, verbosity, guard):
+    """Run Magic DRC, dual-engine DRC, LVS and PEX, recording tool errors as failures."""
+    gds, common = r["gds_path"], dict(cell_name=r["cell_name"], workdir=r["outdir"])
+    guard()
+    try:
+        r["drc"] = run_drc(gds, **common)
+    except Exception as e:
+        r["drc"] = {"clean": False, "summary": f"DRC ERROR: {e}", "error_count": -1}
+
+    # KLayout runs the foundry deck and is the sign-off authority. Magic above
+    # is the independent check. A missing KLayout is reported, never skipped.
+    guard()
+    try:
+        from mg.drc import run_dual_drc
+
+        summary = run_dual_drc(
+            gds, **common, engines=profile.drc_engines, primary=profile.drc_primary, verbosity=verbosity
+        )
+        r["drc_signoff"] = summary.as_dict()
+        r["drc_report"] = summary.report()
+    except Exception as e:
+        r["drc_signoff"] = {"verdict": "ERROR", "reason": f"{type(e).__name__}: {e}", "results": []}
+
+    guard()
+    try:
+        r["lvs"] = run_lvs(gds, netlist_path, **common, expected_unused_mos=_expected_dummy_mos(r, native))
+    except Exception as e:
+        r["lvs"] = {"match": False, "summary": {"message": f"LVS ERROR: {e}"}}
+
+    guard()
+    try:
+        extract = partial(run_pex, gds, mode=pex_mode, **common)
+        extracted = os.path.join(r["outdir"], f"{r['cell_name']}_extracted.spice")
+        r["pex"] = confirm_pex(extract, extract(), extracted if r["lvs"].get("match") else None)
+    except Exception as e:
+        r["pex"] = {"pex_path": None, "summary": f"PEX ERROR: {e}"}
+
+
+def _expected_dummy_mos(r, native):
+    """Dummy gates the layout was drawn with. The extracted deck must contain all of them."""
+    if not native:
+        return getattr(r.get("context"), "metrics", {}).get("dummy_fingers_expected", 0)
+    drawn = sum(d.get("kind") not in ("res", "cap") for d in r["dummy_instances"])
+    return drawn + len(r["metrics"].get("source_dummy_mos", []))
+
+
+def _recover_mom_resistance(r, profile):
+    """Mesh the signal resistance of a pure MOM array from the drawn metal.
+
+    The CMOS5L Magic deck lumps these arrays into port capacitances and omits
+    the signal resistance.
+    """
+    from mg.mom_array_pex import eligible, extract
+    from mg.pex import extraction_inventory
+    from mg.unified_layout import ADAPTERS
+
+    pex, snapshot = r["pex"], r["views"]["layout"]
+    if not eligible(snapshot):
+        return
+    try:
+        path, mesh = extract(
+            profile, ADAPTERS[profile.name], r["gds_path"], snapshot, pex["pex_path"], r["cell_name"]
+        )
+        with open(path) as deck:
+            inventory = extraction_inventory(deck.read())
+        pex.update(pex_path=path, mom_mesh=mesh, inventory=inventory)
+    except (ValueError, RuntimeError, OSError, ImportError) as exc:
+        pex["mesh_error"] = str(exc)
+
+
+def _add_native_evidence(r, profile, netlist, pex_mode, unified):
+    """Inspect the extracted deck of a native layout and measure its RC."""
+    from mg.pex_evidence import inspect_layout_pex
+
+    pex = r["pex"]
+    if (
+        profile.name == "ihp-sg13cmos5l"
+        and unified
+        and pex_mode == 3
+        and r["all_pass"]
+        and pex.get("pex_path")
+        and (r["lvs"].get("inputs", {}).get("native_lvs") or {}).get("status") == "PASS"
+    ):
+        _recover_mom_resistance(r, profile)
+    r["pex_evidence"] = inspect_layout_pex(pex.get("pex_path"), r["cell_name"], pex_mode, r, netlist)
+    if pex_mode == 3 and r["pex_evidence"]["valid"]:
+        from mg.ihp_rc import extracted_rc
+
+        try:
+            r["metrics"]["extracted_rc"] = extracted_rc(
+                pex["pex_path"],
+                r["metrics"].get("diff_pairs", []),
+                plate_nodes=pex.get("mom_mesh", {}).get("plate_nodes", ()),
+            )
+        except (ValueError, RuntimeError, ImportError, OSError) as exc:
+            r["metrics"]["extracted_rc"] = {"status": "NOT AVAILABLE", "reason": str(exc)}
+    if (r["lvs"].get("summary") or {}).get("property_errors"):
+        r["all_pass"] = False
+
+
+def _write_matching_outputs(r):
+    """Report how matched devices were drawn, and whether both halves extracted alike.
+
+    Written after the bundle is validated so it never changes what was signed off.
+    """
+    ctx = r["context"]
+    try:
+        plan = ctx.metrics.get("symmetry_plan") or {}
+        pex_path = (r.get("pex") or {}).get("pex_path")
+        if plan.get("net_pairs") and pex_path and os.path.isfile(pex_path):
+            from mg.matching.balance import capacitance_balance
+
+            image = {n: n for n in plan.get("axis_nets", [])}
+            for a, b in plan["net_pairs"]:
+                image[a], image[b] = b, a
+            with open(pex_path) as f:
+                ctx.metrics["capacitance_balance"] = capacitance_balance(
+                    f.read(), image, supplies=set(ctx.power_nets) | set(ctx.ground_nets)
+                )
+    except Exception as e:
+        print(f"[OUTPUTS] capacitance balance failed: {type(e).__name__}: {e}")
+    try:
+        from mg.matching.report import write_report
+
+        r["matching_report"] = write_report(r["outdir"], r["cell_name"], ctx.metrics)
+    except Exception as e:
+        r["matching_report"] = None
+        print(f"[OUTPUTS] matching report failed: {type(e).__name__}: {e}")
+
+
+def _choose_bridge_phase(reference, trial):
+    """Improve access without sacrificing another device or extending the wiring."""
+    before = reference["context"].metrics["finger_bridges"]
+    after = trial["context"].metrics.get("finger_bridges") or {}
+    if not after or not (trial.get("verification") or {}).get("clean"):
+        return False
+    if sorted(sum(before.values(), [])) != sorted(sum(after.values(), [])):
+        return False
+    old, new = reference["metrics"], trial["metrics"]
+    return (
+        set(after["blocked"]) <= set(before["blocked"])
+        and set(after["bridged"]) >= set(before["bridged"])
+        and (len(after["blocked"]) < len(before["blocked"])
+             or len(after["bridged"]) > len(before["bridged"]))
+        and new["wire_length"] <= old["wire_length"]
+        and new["via_count"] <= 1.05 * old["via_count"]
+    )
+
+
+def _route_with_bridge_phase(netlist, guard, **options):
+    """Compare up to four automatic SKY130 routing grids before writing GDS.
+
+    All choices use the original netlist. Only the selected geometry is
+    written and sent to the normal physical checks. Leave explicit placement,
+    professional pair constraints and user-specified grid settings intact.
+    """
+    from mg.router import RouterConfig, routing_pitch
+
+    reference = spice_to_gds_ctx(netlist, **options)
+    if options["pdk"] != "sky130A" or not (reference.get("verification") or {}).get("clean"):
+        return reference
+    ctx = reference["context"]
+    sites = ctx.metrics.get("finger_bridges") or {}
+    if not (sites.get("blocked") or sites.get("partial")) or options["fixed_geometry"] or options["macro_config"]:
+        return reference
+    if getattr(options["placement_config"], "hints", None):
+        return reference
+    cfg = options["router_config"]
+    if cfg is None:
+        from mg.pdk_profile import resolve
+
+        cfg = RouterConfig.for_profile(resolve("sky130A"))
+    if (cfg.auto_mirror is not None or cfg.diff_pairs or cfg.net_rules or cfg.shields
+            or cfg.grid_pitch is not None or cfg.margin != RouterConfig().margin or cfg.preset):
+        return reference
+    # First recover blocked devices at half pitch. Small shifts then free
+    # individual M2 corridors. Penalize layer changes on the last probe only
+    # if the request still uses the default via cost.
+    shifts = []
+    if sites["blocked"]:
+        shifts.append((routing_pitch(ctx, cfg) / 2, cfg.via_cost))
+    shifts.append((0.30, cfg.via_cost))
+    if cfg.via_cost == RouterConfig().via_cost:
+        shifts.append((0.20, 2 * cfg.via_cost))
+
+    selected = reference
+    chosen = cfg
+    trials = []
+    for shift, via_cost in shifts:
+        guard()
+        alternate = copy.copy(cfg)
+        alternate.margin = cfg.margin + shift
+        alternate.via_cost = via_cost
+        trial = spice_to_gds_ctx(netlist, **dict(options, router_config=alternate))
+        # Never compound the via allowance across multiple selections.
+        accept = _choose_bridge_phase(reference, trial) and (
+            selected is reference or _choose_bridge_phase(selected, trial)
+        )
+        trials.append(dict(margin_um=alternate.margin, via_cost=via_cost, accepted=accept))
+        if accept:
+            chosen, selected = alternate, trial
+            remaining = trial["context"].metrics["finger_bridges"]
+            if not remaining["blocked"] and not remaining["partial"]:
+                break
+
+    selected["context"].metrics["bridge_phase"] = {
+        "initial_blocked": len(sites["blocked"]),
+        "initial_partial": len(sites["partial"]),
+        "trial_margin_um": trials[0]["margin_um"],
+        "selected_margin_um": chosen.margin,
+        "trials": trials,
+    }
+    return selected
 
 
 def _with_checks_ctx(
@@ -948,39 +1012,29 @@ def _with_checks_ctx(
     after_route=None,
     fixed_geometry=None,
 ):
-    import re
-    from mg.macro import MacroConfig, validate_identifier
+    """Draw the layout, run every sign-off tool on the written GDS and collect the evidence."""
     from mg import fixed_geometry as _fixed
-
-    macro_config, fixed_geometry = _fixed.pull(macro_config, fixed_geometry)
-    if (profile.name == "gf180mcuD" or macro_config is not None) and MacroConfig.from_dict(
-        macro_config
-    ).enabled:
-        if not write_views or not add_labels:
-            raise ValueError("macro generation requires write_views=True and add_labels=True")
-    if resource_guard is not None:
-        resource_guard()
-    cell = re.search(r'^\s*\.subckt\s+(\S+)', netlist_input, re.I | re.M)
-    cell_name = cell.group(1) if cell else "top"
-    validate_identifier(cell_name, 'cell name')
-    if outdir is None:
-        from mg.output_paths import new_run_directory
-
-        outdir = (
-            os.path.dirname(os.path.abspath(gds_path))
-            if gds_path
-            else str(new_run_directory("layouts", cell_name))
-        )
-    outdir = os.path.abspath(os.path.expanduser(str(outdir)))
-    os.makedirs(outdir, exist_ok=True)
-    gds_path = gds_path or os.path.join(outdir, f"{cell_name}.gds")
-
-    from mg.unified_layout import isolation_hints, requested
-
-    placement_config = isolation_hints(profile, placement_config, isolation)
-    unified = requested(placement_config)
+    from mg.adaptive_hv import fixed_frame
     from mg.ihp_context import explicit_native
+    from mg.macro import MacroConfig
+    from mg.spice_parser import add_layout_dummies
+    from mg.unified_layout import requested
 
+    guard = resource_guard or (lambda: None)
+    macro_config, fixed_geometry = _fixed.pull(macro_config, fixed_geometry)
+    macro_config, isolation = fixed_frame(profile, placement_config, macro_config, isolation)
+    if (
+        (profile.name == "gf180mcuD" or macro_config is not None)
+        and MacroConfig.from_dict(macro_config).enabled
+        and not (write_views and add_labels)
+    ):
+        raise ValueError("macro generation requires write_views=True and add_labels=True")
+    guard()
+    cell_name, outdir, gds_path = _output_paths(netlist_input, gds_path, outdir)
+
+    # 1. Layout: the native Unified/IHP engines, or the DesignContext router
+    placement_config = _normalize_placement(profile, placement_config, isolation)
+    unified = requested(placement_config)
     native = explicit_native(profile, placement_config) or unified
     if native:
         hints = getattr(placement_config, "hints", placement_config)
@@ -991,19 +1045,15 @@ def _with_checks_ctx(
             isolation = None
         else:
             from mg.ihp_layout import compile_layout
-        if (
-            mode != "analog"
-            or not add_labels
-            or not power_rails
-            or any(
-                v is not None for v in (router_config, rail_layer, macro_config, isolation, fixed_geometry)
-            )
-        ):
+        # A disabled macro is the default for these PDKs, not a request.
+        requested_macro = None if macro_config == {"enabled": False} else macro_config
+        manual = (router_config, rail_layer, requested_macro, isolation, fixed_geometry)
+        if mode != "analog" or not add_labels or not power_rails or any(v is not None for v in manual):
             raise ValueError("Native layout requires automatic labels, guards and routing")
         r = compile_layout(netlist_input, profile, cell_name, outdir, gds_path, write_views, hints=hints)
     else:
-        r = spice_to_gds_ctx(
-            netlist_input,
+        r = _route_with_bridge_phase(
+            netlist_input, guard,
             mode=mode,
             add_labels=add_labels,
             placement_config=placement_config,
@@ -1018,7 +1068,13 @@ def _with_checks_ctx(
         )
         r["pdk"] = profile.name
         write_gds_foundry(r["component"], gds_path)
+    from mg.outline import measure_outline
+
     r["gds_path"] = gds_path
+    r["final_outline"] = measure_outline(gds_path, cell_name)
+    # The assembled RF macro owns the PR boundary. The embedded active
+    # core must leave its ports accessible to the parent routing channels.
+    r["final_outline"]["scope"] = "internal" if unified and hints.get("core_access") else "macro"
     if r.get("fixed_geometry"):
         r["fixed_geometry_check"] = _fixed.evaluate(
             r["fixed_geometry"],
@@ -1029,8 +1085,6 @@ def _with_checks_ctx(
     r["cell_name"] = cell_name
     # Keep a full pre-verification digest as well as the DRC engine's
     # historical short digest; exported views must describe these exact bytes.
-    import hashlib
-
     with open(gds_path, "rb") as f:
         r["verified_gds_sha256"] = hashlib.sha256(f.read()).hexdigest()
 
@@ -1041,86 +1095,24 @@ def _with_checks_ctx(
         r["all_pass"] = False
         return r
 
-    # SVG preview, same as the legacy flow produced
-    svg_path = os.path.join(outdir, f"{cell_name}.svg")
-    try:
-        import gdstk
-
-        lib = gdstk.read_gds(gds_path)
-        top = lib.top_level()[0]
-        top.write_svg(svg_path)
-        bb = top.bounding_box()
-        print(f"  Size: {bb[1][0] - bb[0][0]:.0f} x {bb[1][1] - bb[0][1]:.0f} um")
-    except Exception:
-        svg_path = None
-    r["svg_path"] = svg_path
-
+    # 2. Preview and the schematic LVS compares against
+    r["svg_path"] = _write_preview(gds_path, os.path.join(outdir, f"{cell_name}.svg"))
+    metrics = r if native else getattr(r.get("context"), "metrics", {})
+    r["dummy_instances"] = list(metrics.get("dummy_instances") or [])
+    r["schematic_dummies"] = len(r["dummy_instances"])
     netlist_path = os.path.join(outdir, f"{cell_name}.spice")
+    schematic = _canonical_passive_params(r.get("macro_netlist", netlist_input), profile)
     with open(netlist_path, "w") as f:
-        from mg.spice_parser import add_layout_dummies
-
-        placement_metrics = getattr(r.get("context"), "metrics", {})
-        _dm = list((r if native else placement_metrics).get("dummy_instances") or [])
-        r["dummy_instances"] = _dm
-        r["schematic_dummies"] = len(_dm)
-        f.write(
-            add_layout_dummies(_canonical_passive_params(r.get("macro_netlist", netlist_input), profile), _dm)
-        )
-    if r.get("macro_config", {}).get("enabled"):
+        f.write(add_layout_dummies(schematic, r["dummy_instances"]))
+    is_macro = r.get("macro_config", {}).get("enabled")
+    if is_macro:
         with open(os.path.join(outdir, f"{cell_name}.dut.spice"), "w") as f:
             f.write(netlist_input)
 
-    if resource_guard is not None:
-        resource_guard()
-    try:
-        r["drc"] = run_drc(gds_path, cell_name=cell_name, workdir=outdir)
-    except Exception as e:
-        r["drc"] = {"clean": False, "summary": f"DRC ERROR: {e}", "error_count": -1}
-
-    # Dual-engine DRC sign-off: KLayout runs the GF180 foundry deck and is the
-    # sign-off authority; Magic above is the independent complementary check.
-    # Failure to configure KLayout is reported, never silently skipped.
-    if resource_guard is not None:
-        resource_guard()
-    try:
-        from mg.drc import run_dual_drc
-
-        _s = run_dual_drc(
-            gds_path,
-            cell_name=cell_name,
-            workdir=outdir,
-            engines=profile.drc_engines,
-            primary=profile.drc_primary,
-            verbosity=verbosity,
-        )
-        r["drc_signoff"] = _s.as_dict()
-        r["drc_report"] = _s.report()
-    except Exception as e:
-        r["drc_signoff"] = {"verdict": "ERROR", "reason": f"{type(e).__name__}: {e}", "results": []}
-    if resource_guard is not None:
-        resource_guard()
-    try:
-        # Explicit layout dummies must also be present in the extracted deck.
-        _dummies = (
-            sum(d.get("kind") not in ("res", "cap") for d in _dm)
-            if native
-            else placement_metrics.get("dummy_fingers_expected", 0)
-        )
-        if native:
-            _dummies += len(r["metrics"].get("source_dummy_mos", []))
-        r["lvs"] = run_lvs(
-            gds_path, netlist_path, cell_name=cell_name, workdir=outdir, expected_unused_mos=_dummies
-        )
-    except Exception as e:
-        r["lvs"] = {"match": False, "summary": {"message": f"LVS ERROR: {e}"}}
-
-    if resource_guard is not None:
-        resource_guard()
-    try:
-        r["pex"] = run_pex(gds_path, cell_name=cell_name, mode=pex_mode, workdir=outdir)
-    except Exception as e:
-        r["pex"] = {"pex_path": None, "summary": f"PEX ERROR: {e}"}
-
+    # 3. Sign-off tools and verdict
+    _run_signoff_tools(
+        r, netlist_path, profile, native=native, pex_mode=pex_mode, verbosity=verbosity, guard=guard
+    )
     if write_views and not native:
         from mg.outputs import write_all
 
@@ -1129,81 +1121,17 @@ def _with_checks_ctx(
         except Exception as e:
             r["views"] = None
             print(f"[OUTPUTS] view generation failed: {type(e).__name__}: {e}")
-
     signoff, drc_ok, internal_ok = _apply_signoff_verdict(r)
+
+    # 4. Evidence beside the layout
     if native:
-        from mg.pex_evidence import inspect_layout_pex
-
-        pex = r["pex"]
-        # The CMOS5L Magic deck lumps pure MOM arrays into port capacitances
-        # and omits the signal resistance. Recover it from the actual metal.
-        if (
-            profile.name == "ihp-sg13cmos5l"
-            and unified
-            and pex_mode == 3
-            and r["all_pass"]
-            and pex.get("pex_path")
-            and (r["lvs"].get("inputs", {}).get("native_lvs") or {}).get("status") == "PASS"
-        ):
-            from mg.mom_array_pex import eligible, extract
-            from mg.unified_layout import ADAPTERS
-            from mg.pex import extraction_inventory
-
-            snapshot = r["views"]["layout"]
-            if eligible(snapshot):
-                try:
-                    path, mesh = extract(
-                        profile, ADAPTERS[profile.name], gds_path, snapshot, pex["pex_path"], cell_name
-                    )
-                    with open(path) as deck:
-                        inventory = extraction_inventory(deck.read())
-                    pex.update(pex_path=path, mom_mesh=mesh, inventory=inventory)
-                except (ValueError, RuntimeError, OSError, ImportError) as exc:
-                    pex["mesh_error"] = str(exc)
-        r["pex_evidence"] = inspect_layout_pex(pex.get("pex_path"), cell_name, pex_mode, r, netlist_input)
-        if pex_mode == 3 and r["pex_evidence"]["valid"]:
-            from mg.ihp_rc import extracted_rc
-
-            try:
-                r["metrics"]["extracted_rc"] = extracted_rc(
-                    r["pex"]["pex_path"],
-                    r["metrics"].get("diff_pairs", []),
-                    plate_nodes=pex.get("mom_mesh", {}).get("plate_nodes", ()),
-                )
-            except (ValueError, RuntimeError, ImportError, OSError) as exc:
-                r["metrics"]["extracted_rc"] = {"status": "NOT AVAILABLE", "reason": str(exc)}
-        if (r["lvs"].get("summary") or {}).get("property_errors"):
-            r["all_pass"] = False
+        _add_native_evidence(r, profile, netlist_input, pex_mode, unified)
         return r
-    if r.get("macro_config", {}).get("enabled"):
+    if is_macro:
         from mg.outputs import validate_macro_bundle
 
         r["macro"] = validate_macro_bundle(r, r.get("views"))
-    # How the matched devices were drawn, beside the layout. Written after
-    # the bundle is validated so it never changes what was signed off.
-    try:
-        _plan = r["context"].metrics.get("symmetry_plan") or {}
-        _pex = (r.get("pex") or {}).get("pex_path")
-        if _plan.get("net_pairs") and _pex and os.path.isfile(_pex):
-            # Were the two halves wired alike? Read from what was extracted.
-            from mg.matching.balance import capacitance_balance
-
-            _image = {n: n for n in _plan.get("axis_nets", [])}
-            for _a, _b in _plan["net_pairs"]:
-                _image[_a], _image[_b] = _b, _a
-            with open(_pex) as _f:
-                r["context"].metrics["capacitance_balance"] = capacitance_balance(
-                    _f.read(), _image, supplies=set(r["context"].power_nets) | set(r["context"].ground_nets)
-                )
-    except Exception as e:
-        print(f"[OUTPUTS] capacitance balance failed: {type(e).__name__}: {e}")
-    try:
-        from mg.matching.report import write_report as _write_matching_report
-
-        r["matching_report"] = _write_matching_report(outdir, cell_name, r["context"].metrics)
-    except Exception as e:
-        r["matching_report"] = None
-        print(f"[OUTPUTS] matching report failed: {type(e).__name__}: {e}")
+    _write_matching_outputs(r)
     print(
         f"[SIGNOFF] DRC={r['drc'].get('summary')} "
         f"signoff={signoff.get('verdict', 'NOT RUN')} "
@@ -1214,6 +1142,118 @@ def _with_checks_ctx(
     if not drc_ok and signoff.get("reason"):
         print(f"[SIGNOFF] DRC not signed off: {signoff['reason']}")
     return r
+
+
+def _expand_hierarchy(netlist, top, profile, model_map, spice_units, components):
+    """Flatten the selected top cell. The record keeps the source files and instance origins."""
+    from mg.elaboration import for_profile, read_hierarchy
+
+    sources = {}
+    if isinstance(netlist, Path):
+        netlist, sources = read_hierarchy(netlist)
+    if not isinstance(netlist, str):
+        raise ValueError("Expected SPICE text or a pathlib.Path for hierarchical layout")
+    tree = []
+    flat, origins = for_profile(
+        netlist,
+        top,
+        profile,
+        model_map,
+        "native" if spice_units is None else spice_units,
+        components=components,
+        hierarchy=tree,
+    )
+    return dict(
+        top=flat.split()[1], instances=origins, hierarchy=tree, source_files=sources, flat_netlist=flat
+    )
+
+
+def _layout_with_components(netlist, components, profile, outdir, *, wide_rf_bus=False, component_slots=None):
+    """Assemble generated blocks around a checked core, or draw all-native parts in one layout."""
+    from mg.component_layout import assemble
+    from mg.component_library import Schematic, bind
+
+    bound = isinstance(components, Schematic)
+    circuit = components if bound else bind(netlist, components, profile)
+    if bound and (circuit.source != netlist or circuit.pdk != profile.name):
+        raise ValueError("Schematic or PDK changed after component binding")
+    if wide_rf_bus and (profile.name != "sky130A" or all(part.native for part in circuit.parts.values())):
+        raise ValueError("wide_rf_bus needs a SKY130A assembly with generated components")
+    if all(part.native for part in circuit.parts.values()):
+        return spice_to_gds_with_checks(
+            circuit.core,
+            pdk=profile.name,
+            outdir=outdir,
+            placement_config={"routing_style": "hybrid"},
+            pex_mode=3,
+        )
+    return assemble(circuit, profile, outdir, wide_rf_bus=wide_rf_bus, slots=component_slots)
+
+
+def _reject_context_options(options, macro_config):
+    """The legacy flow ignores these options, so refuse them instead."""
+    for name, message in (
+        ("pdk_path", "pdk_path requires"),
+        ("resource_guard", "resource guards require"),
+        ("after_route", "after_route requires"),
+        ("pex_mode", "selectable PEX modes require"),
+        ("isolation", "isolation modes require"),
+        ("fixed_geometry", "fixed_geometry requires"),
+    ):
+        given = options[name] != 2 if name == "pex_mode" else options[name] is not None
+        if name == "fixed_geometry" and isinstance(macro_config, dict) and "fixed_geometry" in macro_config:
+            given = True
+        if given:
+            raise ValueError(f"{message} the context pipeline (legacy=False)")
+
+
+def _rejection(result, reject):
+    """Why a layout does not pass, or None: sign-off, the macro checks, then the caller's own limits."""
+    if result.get("stopped_after_route"):
+        return None  # nothing was checked
+    if not result["all_pass"]:
+        return "did not pass sign-off"
+    if (result.get("macro") or {}).get("status", "PASS") != "PASS":
+        return "did not pass the macro checks"
+    return reject(result) if reject else None
+
+
+def _retry_one_axis_rows(run, options, failed, why, verbosity):
+    """Repeat a failed layout with the one-axis rows if the search had merged them.
+
+    Merged rows (:mod:`mg.row_packing`) are a proposal: they may not turn a
+    layout that passes into one that fails. The rejected layout and its reports
+    stay in ``rejected_rows/``. A manual edit made on merged rows has no other
+    rows to go back to, so its failure is reported as it is.
+    """
+    import json
+    import shutil
+    from mg import row_packing
+    from mg.placement_engine import PlacementConfig
+
+    ctx = failed.get("context")
+    if ctx is None or not row_packing.proposed(ctx):
+        return failed
+    tried = ctx.metrics["row_packing"]
+    outdir = Path(failed["outdir"])
+    rejected = outdir / "rejected_rows"
+    rejected.mkdir(exist_ok=True)
+    shutil.copy2(failed["gds_path"], rejected)
+    for engine in (failed.get("drc_signoff") or {}).get("results", []):
+        for report in engine.get("reports") or []:  # moved: the IHP deck refuses to overwrite one
+            if Path(report).is_file():
+                shutil.move(report, rejected / Path(report).name)
+    evidence = {k: failed.get(k) for k in ("drc", "drc_signoff", "lvs", "verification", "macro")}
+    evidence["diff_pairs"] = ctx.metrics.get("diff_pairs")
+    (rejected / "verification.json").write_text(
+        json.dumps({**evidence, "row_packing": tried}, default=str, indent=2) + "\n"
+    )
+    print(f"[SIGNOFF] {tried['selected']} rows {why}, repeating with the one-axis rows")
+    placement = copy.copy(options["placement_config"] or PlacementConfig(verbosity=verbosity))
+    placement.row_packing = False
+    result = run(outdir=str(outdir), **{**options, "placement_config": placement})
+    result["context"].metrics["row_packing"] = row_packing.withdrawn(tried, why)
+    return result
 
 
 def spice_to_gds_with_checks(
@@ -1237,6 +1277,15 @@ def spice_to_gds_with_checks(
     pdk_path=None,
     after_route=None,
     fixed_geometry=None,
+    components=None,
+    top=None,
+    model_map=None,
+    spice_units=None,
+    physical_hierarchy=False,
+    em_ports=None,
+    wide_rf_bus=False,
+    component_slots=None,
+    reject=None,
 ):
     """SPICE -> GDS with DRC, LVS and PEX. The primary entry point.
 
@@ -1255,49 +1304,119 @@ def spice_to_gds_with_checks(
     ``pdk`` picks the process variant (``gf180mcuD`` default, ``sky130A``);
     by default it is inferred from the device models in the netlist.
 
+    Set top to a subcircuit name or "auto" to expand a hierarchy. Supply
+    SPICE text or a pathlib.Path for file-relative schematic includes.
+    The result's elaboration field records the instance and pin maps.
+    With an explicit components catalogue, route the generated metal
+    blocks and a checked core. Qualified winding masters support hierarchical
+    device comparison and a composite RC deck. See guides/components.md.
+
+    Set physical_hierarchy=True with top and outdir to specialize and reuse
+    GDS masters. This mode always uses full RC for active circuits. Optional
+    em_ports pairs excite a joint passive model. See guides/physical-hierarchy.md.
+
+    ``reject(result)`` may return why a layout that passed sign-off is still not
+    good enough for the caller, else None. Merged rows (:mod:`mg.row_packing`)
+    are then replaced by the one-axis rows, as after a failed sign-off.
+
     Returns the same keys as before — ``outdir``, ``gds_path``, ``svg_path``,
     ``cell_name``, ``drc``, ``lvs``, ``pex``, ``all_pass`` — plus ``context``,
     ``verification`` and ``metrics`` from the new flow.
     """
-    if legacy:
-        if pdk_path is not None:
-            raise ValueError("pdk_path requires the context pipeline (legacy=False)")
-        if resource_guard is not None:
-            raise ValueError("resource guards require the context pipeline (legacy=False)")
-        if after_route is not None:
-            raise ValueError("after_route requires the context pipeline (legacy=False)")
-        if pex_mode != 2:
-            raise ValueError("selectable PEX modes require the context pipeline (legacy=False)")
-        if isolation is not None:
-            raise ValueError("isolation modes require the context pipeline (legacy=False)")
-        if fixed_geometry is not None or (
-            isinstance(macro_config, dict) and "fixed_geometry" in macro_config
-        ):
-            raise ValueError("fixed_geometry requires the context pipeline (legacy=False)")
-        return spice_to_gds_with_checks_legacy(
-            netlist_input, gds_path=gds_path, mode=mode, add_labels=add_labels
-        )
-    return spice_to_gds_with_checks_ctx(
-        netlist_input,
+    options = dict(
         gds_path=gds_path,
-        mode=mode,
-        add_labels=add_labels,
-        verbosity=verbosity,
         placement_config=placement_config,
         router_config=router_config,
-        power_rails=power_rails,
         rail_layer=rail_layer,
-        write_views=write_views,
-        pdk=pdk,
-        outdir=outdir,
         macro_config=macro_config,
         isolation=isolation,
-        pex_mode=pex_mode,
         resource_guard=resource_guard,
         pdk_path=pdk_path,
         after_route=after_route,
         fixed_geometry=fixed_geometry,
     )
+    # Composite flows place and route on their own and need the full set of outputs.
+    automatic = (
+        outdir
+        and mode == "analog"
+        and add_labels
+        and write_views
+        and power_rails
+        and all(v is None for v in options.values())
+    )
+    if top is None and (model_map is not None or spice_units is not None):
+        raise ValueError("Selecting model_map or spice_units requires top")
+    if top is not None and (legacy or not isinstance(top, str) or not top.strip()):
+        raise ValueError("Select a top subcircuit and use the checked layout flow")
+
+    profile = hierarchy = None
+    if component_slots is not None and (components is None or top is not None or physical_hierarchy):
+        raise ValueError("component_slots requires a flat component assembly")
+    if wide_rf_bus and (components is None or top is not None or physical_hierarchy):
+        raise ValueError("wide_rf_bus requires a flat netlist and generated components")
+    if top is not None or components is not None:
+        from mg.pdk_profile import resolve
+
+        profile = resolve(pdk or "gf180mcuD")
+        pdk = profile.name
+    if top is not None:
+        hierarchy = _expand_hierarchy(netlist_input, top, profile, model_map, spice_units, components)
+        netlist_input = hierarchy["flat_netlist"]
+
+    if physical_hierarchy:
+        from mg.physical_hierarchy import build
+
+        if not (hierarchy and automatic):
+            raise ValueError(
+                "Physical hierarchy requires top, a dedicated output directory and automatic routing"
+            )
+        result = build(hierarchy, profile, outdir, components, em_ports)
+        result.update(elaboration=hierarchy, outdir=str(Path(outdir).resolve()))
+        return result
+    if em_ports is not None:
+        raise ValueError("em_ports requires physical_hierarchy")
+
+    if components is not None:
+        if legacy or not automatic:
+            raise ValueError("Components need a dedicated output directory and automatic routing")
+        result = _layout_with_components(netlist_input, components, profile, outdir, wide_rf_bus=wide_rf_bus, component_slots=component_slots)
+    elif legacy:
+        _reject_context_options(dict(options, pex_mode=pex_mode), macro_config)
+        return spice_to_gds_with_checks_legacy(
+            netlist_input, gds_path=gds_path, mode=mode, add_labels=add_labels
+        )
+    else:
+        layout_options = (
+            "placement_config",
+            "router_config",
+            "rail_layer",
+            "macro_config",
+            "isolation",
+            "fixed_geometry",
+            "after_route",
+        )
+        if hierarchy and all(options[name] is None for name in layout_options):
+            options["placement_config"] = dict(
+                routing_style="unified", placement_style="hybrid", placement_order="connectivity"
+            )
+        run = partial(
+            spice_to_gds_with_checks_ctx,
+            netlist_input,
+            mode=mode,
+            add_labels=add_labels,
+            verbosity=verbosity,
+            power_rails=power_rails,
+            write_views=write_views,
+            pdk=pdk,
+            pex_mode=pex_mode,
+        )
+        result = run(outdir=outdir, **options)
+        why = _rejection(result, reject)
+        if why:
+            result = _retry_one_axis_rows(run, options, result, why, verbosity)
+    if hierarchy is not None:
+        result["elaboration"] = hierarchy
+    return result
 
 
 _PASSIVE_PARAM_NAMES = {
@@ -1327,12 +1446,21 @@ def _canonical_passive_params(netlist: str, profile=None) -> str:
     """
     if profile is not None and getattr(profile, "family", "gf180") != "gf180":
         return netlist
+    from mg.pdk_profile import resolve
+    from mg.spice_parser import _instance_fields
+
+    catalogue = profile or resolve("gf180mcuD")
     out = []
     for line in netlist.splitlines():
         stripped = line.lstrip()
-        prefix = stripped[:2].upper()
-        names = _PASSIVE_PARAM_NAMES.get(prefix)
-        if names and not stripped.startswith("."):
+        if stripped[:1].lower() == "x":
+            # Instance names are arbitrary. XREF and XCLK can both be MOS.
+            fields, _ = _instance_fields(stripped.split())
+            kind = catalogue.kind_of(fields[-1]) if fields else None
+            names = _PASSIVE_PARAM_NAMES.get({"res": "XR", "cap": "XC"}.get(kind))
+        else:
+            names = None
+        if names:
             for old_name, new_name in names.items():
                 line = re.sub(rf"\b{old_name}\s*=", f"{new_name}=", line, flags=re.IGNORECASE)
         out.append(line)

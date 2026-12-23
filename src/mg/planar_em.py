@@ -17,17 +17,17 @@ from mg.inductor import _number, sheet_parameters
 from mg.openems_worker import axis
 
 
-def stack(profile):
+def stack(profile, *, physical=False):
     tech = profile.path() / "libs.tech/magic" / f"{profile.name}-extract.tech"
     if profile.is_ihp:
         tech = profile.path() / "libs.ref" / profile.std_cell_library / "lef" / (profile.family + "_tech.lef")
     data = tech.read_text()
     layers = {}
     last = 0.0
-    for i in range(2, 6):
+    for i in range(2, 8 if physical and profile.name == dev.G2 else 6):
         match = re.search(rf"(?m)^\s*height\s+allm{i}\s+([\d.]+)\s+([\d.]+)", data)
         if profile.is_ihp:
-            layer = dev.layer_name(profile.name, i)
+            layer = profile.lef_layer(f"met{i}") if physical else dev.layer_name(profile.name, i)
             match = re.search(
                 rf"(?ms)^LAYER +{layer}\s+(?:(?!^END ).)*?HEIGHT\s+([\d.]+)\s*;"
                 rf"(?:(?!^END ).)*?THICKNESS\s+([\d.]+)\s*;",

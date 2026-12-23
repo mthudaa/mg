@@ -266,6 +266,7 @@ class PDKRules:
             raise ValueError("metal directions must be H or V")
         self._layer_cache: Dict[str, LayerInfo] = {}
         self._via_cache: Dict[str, ViaInfo] = {}
+        self._explicit = frozenset()
         self._top_metal, self._top_rules = top_metal_rules(_pdk_variant(pdk))
         self._profile = _profile_for(pdk)
         self._deck_metals = self._profile.layer_rules if self._profile else {}
@@ -430,6 +431,45 @@ class PDKRules:
         if layer == via.upper:
             return via.enclosure_upper
         return max(via.enclosure_lower, via.enclosure_upper)
+
+    def explicit_stack(self, lower, upper):
+        """A resized pad must be drawn from the same rules used in search."""
+        return (
+            any(c.name in self._explicit for c in self.via_stack_between(lower, upper))
+            if self._explicit
+            else False
+        )
+
+    def with_deck_pads(self):
+        """Return independent via geometry for explicit directional routing.
+
+        Some PCell stacks reserve large convenience pads (e.g. SKY via2).
+        Draw a single cut with symmetric enclosure, rounding up to the
+        manufacturing grid. Meet minimum polygon area even on isolated pads.
+        Never mutate the cached PCell rules used by other layouts.
+        """
+        import copy
+        import math
+
+        rules = copy.copy(self)
+        rules._via_cache = self._via_cache.copy()
+        grid = self.manufacturing_grid()
+        explicit = set()
+        for name, via in self._via_cache.items():
+            deck = self._deck_vias.get(name)
+            if not deck or via.lower in self.local_only_layers:
+                continue
+            pad = max(max(self.min_width(k), math.sqrt(self.min_area(k))) for k in (via.lower, via.upper))
+            enclosure = max((pad - via.cut_width) / 2, deck['enclosure_lower'], deck['enclosure_upper'])
+            enclosure = math.ceil(enclosure / grid - 1e-9) * grid
+            if via.min_pad() <= via.cut_width + 2 * enclosure:
+                continue
+            rules._via_cache[name] = ViaInfo(
+                name, via.lower, via.upper, via.cut_width, via.cut_spacing, enclosure, enclosure
+            )
+            explicit.add(name)
+        rules._explicit = frozenset(explicit)
+        return rules
 
     def via_footprint(self, lower: str, upper: str) -> float:
         """Worst-case metal pad size needed for a stack from lower→upper.

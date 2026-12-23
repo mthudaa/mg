@@ -58,17 +58,11 @@ def test_the_requested_designs_are_all_cases(cases):
     for stem in ten:
         assert f"tests/{stem}" in cases, stem
     assert "extra/rc_filter_m2m3" in cases
-
-
-def test_nested_extra_cases_are_discovered_and_converted(q, tmp_path):
-    path = tmp_path / "tests/netlists_extra/filters"
-    path.mkdir(parents=True)
-    source = (ROOT / "tests/netlists/rc_filter.spice").read_text()
-    (path / "lowpass.spice").write_text(source)
-    case, = q.discover_cases(tmp_path)
-    assert case.id == "extra/filters/lowpass"
-    assert case.skip is None and case.caps_converted == 1
-    assert "m2m3_noshield" in case.text and "m4m5" not in case.text.lower()
+    for stem, path in (("pll_lf", "macros"), ("vco_stage_c", "leaves"), ("ring3_c", "macros")):
+        c = cases[f"tt2/{path}/{stem}"]
+        assert c.skip is None, (stem, c.skip)
+        assert "m2m3_noshield" in c.text and "m4m5" not in c.text.lower()
+        assert c.caps_converted >= 1
 
 
 def test_caps_in_reference_netlists_are_run_as_m2m3(cases):
@@ -79,10 +73,13 @@ def test_caps_in_reference_netlists_are_run_as_m2m3(cases):
     assert "m4m5" in (ROOT / "tests/netlists/rc_filter.spice").read_text().lower()
 
 
-def test_unsupported_netlists_are_skipped_with_a_reason(q):
-    hierarchy = ".subckt foo a b\n.ends\n.subckt bar a b\nX1 a b foo\n.ends"
-    reason, _ = q.classify(hierarchy, "extra/hierarchy", 30)
-    assert "hierarchical" in reason
+def test_unsupported_netlists_are_skipped_with_a_reason(cases):
+    assert "another worker" in cases["tt2/leaves/bias_ctat"].skip
+    for key in ("tt2/pll", "tt2/ctat_osc", "tt2/macros/tt_outbuf_hier"):
+        assert cases[key].skip, key
+        assert "hierarch" in cases[key].skip.lower() or "sub-circuit" in cases[key].skip.lower() \
+            or "subckt" in cases[key].skip.lower(), (key, cases[key].skip)
+    assert cases["tt2/ctat_osc"].skip != cases["tt2/leaves/bias_ctat"].skip
 
 
 def test_every_skip_has_a_reason_and_no_sky130(cases):
@@ -139,7 +136,7 @@ def test_native_subset_passes_all_four_legs_without_metal5(tmp_path):
     import subprocess
     env = dict(os.environ, MG_KLAYOUT_THREADS="1")
     env.pop("MG_KLAYOUT_DECK", None)
-    only = "tests/inverter,extra/rc_filter_m2m3,tests/rc_filter"
+    only = "tests/inverter,extra/rc_filter_m2m3,tt2/leaves/vco_stage_c"
     r = subprocess.run([sys.executable, str(SCRIPT), "--only", only, "--out", str(tmp_path)],
                        env=env, capture_output=True, text=True, timeout=3600)
     summary = json.loads((tmp_path / "summary.json").read_text())

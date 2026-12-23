@@ -475,3 +475,32 @@ def test_direction_mode_reaches_flow_and_profile_config():
     sky = load("sky130A")
     assert RouterConfig.for_profile(sky).direction_mode == "preferred"
     assert RouterConfig.for_profile(sky, direction_mode="strict").direction_mode == "strict"
+
+
+@pytest.mark.parametrize("points", [
+    [[4, 5, "met2"], [12, 5, "met2"]],
+    [[4, 5, "met2"], [12, 5, "met2"], [12, 5, "met3"], [12, 1, "met3"]],
+])
+def test_locked_segments(points):
+    ctx = two_pin("N1", 0.0, 16.0, y=0.0)
+    _, res = route(ctx, net_rules={"N1": {"lock_path": True, "waypoints": points}})
+    assert not res["failed"]
+    report = ctx.metrics["net_rules_applied"]["N1"]
+    assert all(report["waypoints_reached"])
+    assert report["locked_legs"] == [True] * (len(points) - 1)
+    assert clean(ctx)[0]
+
+
+def test_locked_segment_cannot_detour_round_obstacle():
+    ctx = two_pin("N1", 0.0, 16.0, y=0.0)
+    ctx.add_obstacle(Obstacle(layer="met2", bbox=BoundingBox(6.0, 2.0, 10.0, 6.0), owner="BLK", kind="blockage"))
+    _, res = route(ctx, net_rules={"N1": {"lock_path": True,
+                                         "waypoints": [[3, 4, "met2"], [13, 4, "met2"]]}})
+    assert res["failed"]
+
+
+@pytest.mark.parametrize("points", [[], [[4, 5, "met2"]], [[4, 5], [5, 5]],
+                                    [[4, 5, "met2"], [7, 9, "met2"]]])
+def test_locked_path_needs_explicit_orthogonal_vertices(points):
+    with pytest.raises(HintError):
+        validate_net_rules({"N1": {"lock_path": True, "waypoints": points}}, ["met2", "met3"])

@@ -17,6 +17,8 @@ PRE = "sky130_fd_pr__"
 # PCell name and electrical model (the two differ for GF180 capacitors).
 NATIVE = {
     GF: {
+        "nmos_lv": ("nfet_03v3", "nfet_03v3"),
+        "pmos_lv": ("pfet_03v3", "pfet_03v3"),
         "diode_n": ("diode_nd2ps_03v3", "diode_nd2ps_03v3"),
         "diode_p": ("diode_pd2nw_03v3", "diode_pd2nw_03v3"),
         "nmos_hv": ("nfet_06v0", "nfet_06v0"),
@@ -32,6 +34,8 @@ NATIVE = {
     SKY: {
         key: (PRE + model, PRE + model)
         for key, model in {
+            "nmos_lv": "nfet_01v8",
+            "pmos_lv": "pfet_01v8",
             "diode_n": "diode_pw2nd_05v5",
             "diode_p": "diode_pd2nw_05v5",
             "nmos_hv": "nfet_g5v0d10v5",
@@ -96,7 +100,10 @@ def planar_level(pdk, name):
 
 
 def _ihp_layer(pdk, level):
-    # Standalone MOS uses M1. Planar levels 2..5 use the top four conductors.
+    # Standalone pins may reference a physical layer explicitly. Planar
+    # indices 2..5 retain their established top-four-conductor convention.
+    if isinstance(level, str):
+        return level
     return f"met{level + 2 if pdk == G2 and level > 1 else level}"
 
 
@@ -143,9 +150,18 @@ def spec_for(args):
         device = profile.device(model)
         ihp = pdk in IHP_VIAS
         for key, default, low, high in (
-            ("width_um", 1.0 if ihp else 2.0, device.w_min_um if device else None, device.w_max_um if device else None),
-            ("length_um", (0.5 if kind.endswith("hv") else 0.18) if ihp else 1.0,
-             device.l_min_um if device else None, device.l_max_um if device else None),
+            (
+                "width_um",
+                1.0 if ihp else 2.0,
+                device.w_min_um if device else None,
+                device.w_max_um if device else None,
+            ),
+            (
+                "length_um",
+                (0.5 if kind.endswith("hv") else 0.18) if ihp else 1.0,
+                device.l_min_um if device else None,
+                device.l_max_um if device else None,
+            ),
         ):
             value = args.get(key, default)
             if type(value) not in (int, float):
@@ -191,9 +207,14 @@ def spec_for(args):
             )
             / 200
         )
+        spacing = comb_min if comb else 3 if pdk == G2 else 2
+        # SG13G2 TM2.bR applies to wide parallel turns over long runs.
+        # Respect explicit geometry; the DRC deck still checks custom gaps.
+        if pdk == G2 and not (line or comb or loop) and spec["width_um"] > 5:
+            spacing = 5.2
         spec["spacing_um"] = (
             inductor._units(
-                args.get("spacing_um", comb_min if comb else 3 if pdk == G2 else 2),
+                args.get("spacing_um", spacing),
                 "spacing_um",
                 comb_min if comb else 2,
                 25,
@@ -239,6 +260,18 @@ def spec_for(args):
     return spec
 
 
+def _mim_coverage(width_um, length_um):
+    """Keep SG13G2 TopMetal1 below Slt.c without perforating the active MIM.
+
+    The PCell surrounds the contact with 0.2 um of MIM on either side.
+    An unsigned percentage centers the contact. Reserve margin for grid
+    rounding and the top metal enclosure added during stream-out.
+    """
+    if min(width_um, length_um) <= 30:
+        return 100
+    return max(1, math.floor(100 * 29 / (width_um - 0.4)))
+
+
 def pcell(spec, profile, folder, *, gates=1):
     """Run only catalogue PCells, on Magic's internal manufacturing grid."""
     from mg.config import magic_bin
@@ -268,6 +301,9 @@ def pcell(spec, profile, folder, *, gates=1):
             raise ValueError("IHP primitive supports one or two gates")
         if spec["kind"] in ("res", "cap", "bjt"):
             extra = "dict set pars vias 0" if spec["kind"] == "res" else ""
+            if pdk == "ihp-sg13g2" and spec["pcell"] == "cap_cmim":
+                coverage = _mim_coverage(spec["width_um"], spec["length_um"])
+                extra = f"dict set pars ccov {coverage}"
         else:
             extra += f"\ndict set pars ng {gates}"
     script = folder / "pcell.tcl"
@@ -314,6 +350,36 @@ def _bottom(poly):
 
 
 def native(spec, profile, folder):
+    """Export a gLayout LV MOS or the process-specific device provider."""
+    if spec["kind"] not in ("nmos_lv", "pmos_lv"):
+        return magic_native(spec, profile, folder)
+    from mg.glayout_devices import draw_bridges, geometry, mapped_pdk, mos
+
+    pdk = mapped_pdk(profile)
+    kind = spec["kind"].split("_")[0]
+    master = draw_bridges(pdk, mos(pdk, kind, width=spec["width_um"], length=spec["length_um"]))
+    layout, cell = geometry(master, spec["cell"])
+    layout.write(str(folder / "primitive.gds"))
+    # Use the physical bus carrying each gLayout terminal. The first
+    # conductor on SKY130 is LI, whereas on SG13 and GF180 it is M1.
+    pins = {}
+    level = {SKY: 1, G2: "met2"}.get(profile.name, 2)
+    pair = metal(profile.name, level)
+    buses = db.Region(cell.shapes(layout.layer(*pair))).merged()
+    for name, key in (("D", "drain"), ("G", "gate"), ("S", "source"), ("B", None)):
+        port = master.ports[f"multiplier_0_{key}_E" if key else "tie_S_top_met_S"]
+        if tuple(port.layer) != pair:
+            raise ValueError(f"Unexpected {name} bus layer {port.layer} for {profile.name}")
+        point = db.Point(*(round(1000 * coord) for coord in port.center))
+        rects = [box for poly in buses.each() for box in _rects(poly) if box.contains(point)]
+        if not rects:
+            raise ValueError(f"Port {name} is outside the gLayout drawing")
+        pins[name] = level, max(rects, key=lambda r: r.area())
+    return layout, cell, pins
+
+
+def magic_native(spec, profile, folder):
+    """Process PCells, also used by the legacy M1-only SG13 interface."""
     pdk, kind = profile.name, spec["kind"]
     layout, cell = pcell(spec, profile, folder)
     if not math.isclose(layout.dbu, 0.001):
@@ -504,7 +570,10 @@ def export(spec, data, root, files):
             ]
         )
     lef.append("  OBS")
-    for level in range(0 if pdk == SKY else 1, 6):
+    levels = list(range(0 if pdk == SKY else 1, 6))
+    if pdk == G2:
+        levels.extend(["met2", "met3"])
+    for level in levels:
         if not cell.shapes(layout.layer(*metal(pdk, level))).size():
             continue
         block = db.Region(cell.bbox()) - windows.get(level, db.Region())
@@ -868,22 +937,20 @@ def mom_caps(text, name):
 
 
 def mos_channel(profile, tech, kind, width_nm, length_nm, folder):
-    """Derive a single-finger channel from the installed Magic PCell.
+    """Extract the channel of the same gLayout master used for fixed slots.
 
-    Use only the adapter's fixed model name in Tcl. Hybrid places the channel
-    in its own contacted shared-diffusion row, so standalone ties and terminal
-    labels are intentionally excluded. Refuse implicit PCell size changes.
+    Hybrid owns the row diffusion, body ring and terminal straps. Bind the
+    measured channel to its actual source GDS for later geometric audits.
     """
     import hashlib
+    from mg.glayout_devices import mapped_pdk, mos, geometry
 
     model = tech.models[("nmos", "pmos").index(kind)]
     folder.mkdir(parents=True, exist_ok=True)
-    spec = dict(
-        cell="unit", kind=kind, model=model, pcell=model, width_um=width_nm / 1000, length_um=length_nm / 1000
-    )
-    layout, cell = pcell(spec, profile, folder)
-    if not math.isclose(layout.dbu, 0.001):
-        raise ValueError("Expected PCell in 1 nm database units")
+    pdk = mapped_pdk(profile)
+    master = mos(pdk, kind, width=width_nm / 1000, length=length_nm / 1000)
+    layout, cell = geometry(master, "unit")
+    layout.write(str(folder / "primitive.gds"))
     active, poly = [
         db.Region(cell.begin_shapes_rec(layout.layer(*mask))) for mask in (tech.active, tech.poly)
     ]
@@ -900,6 +967,8 @@ def mos_channel(profile, tech, kind, width_nm, length_nm, folder):
     return box.transformed(db.Trans(-center.x, -center.y)), dict(
         model=model,
         kind=kind,
+        provider="gLayout",
+        mapped_pdk=pdk.name,
         width_nm=width_nm,
         length_nm=length_nm,
         gds_sha256=hashlib.sha256((folder / "primitive.gds").read_bytes()).hexdigest(),

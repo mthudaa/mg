@@ -70,7 +70,7 @@ def test_conflicting_ip_inputs():
 
 def test_no_container_does_not_pass(tmp_path, monkeypatch):
     monkeypatch.setattr(handler, "repo_root", lambda: ROOT)
-    monkeypatch.setattr(handler, "_local_container_image", lambda image: (False, "missing"))
+    monkeypatch.setattr(handler, "_local_container_image", lambda image, pdk: (False, "missing"))
     result = ip.generate({"rtl_config": CONFIG}, SimpleNamespace(run_dir=tmp_path))
     assert result.tool == "ip.generate" and result.status == "NOT AVAILABLE"
     assert not result.artifacts

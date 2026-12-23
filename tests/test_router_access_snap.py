@@ -1,7 +1,7 @@
 """Access selection must check the snapped conductors commit will emit.
 
 Pure rectangle geometry; no PDK, layout generation, or EDA process is needed.
-The d2/src2 coordinates reproduce the two saved vref_1v2 AUTO M2 findings.
+The d2/src2 coordinates exercise the saved vref_1v2 AUTO M2 spacing boundary.
 """
 from types import SimpleNamespace
 
@@ -56,11 +56,14 @@ def _router():
     return router
 
 
-def test_saved_vref_access_geometry_reproduces_both_spacing_findings():
+def test_saved_vref_access_geometry_exact_spacing_and_one_grid_violation():
     ctx = SimpleNamespace(rules=Rules(), segments=[
         Segment("d2", "met2", 3.66, 26.83, 3.66, 26.72, .50),
         Segment("src2", "met2", 5.17, 26.03, 2.64, 26.03, .28),
     ], vias=[Via("d2", 3.66, 26.72, "met2", "met3", .50)])
+    # The saved geometry is exactly legal (26.72 - .25 - 26.03 - .14).
+    assert check_spacing(ctx) == []
+    ctx.segments[1] = Segment("src2", "met2", 5.17, 26.035, 2.64, 26.035, .28)
     violations = check_spacing(ctx)
     assert [v.rule for v in violations] == ["MET2_SPACING", "MET2_SPACING"]
     assert [v.nets for v in violations] == [["d2", "src2"], ["src2", "d2"]]

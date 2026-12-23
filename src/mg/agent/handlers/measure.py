@@ -149,6 +149,7 @@ def vref(args, ctx) -> Result:
 
 def ota(args, ctx) -> Result:
     from mg.measure import measure_ota
+    from mg.model_fingers import finger_control
 
     r = Result(tool="measure.ota")
     timeout = timeout_arg(args)
@@ -157,10 +158,10 @@ def ota(args, ctx) -> Result:
     if not ensure_pdk(prof, r, **pdk_kwargs(args)):
         return r
     check_spec_preset(args.get("spec"), prof)
+    control = None
     try:
         with pdk_scope(prof, args):
-            out = measure_ota(
-                text,
+            options = dict(
                 out=args["out"],
                 inp=args["inp"],
                 inn=args.get("inn"),
@@ -170,9 +171,24 @@ def ota(args, ctx) -> Result:
                 cl=args.get("cl", "1p"),
                 pdk=prof.name,
                 corner=args.get("corner"),
-                workdir=str(ctx.path("ngspice")),
                 timeout=timeout,
             )
+            if args.get("temp") is not None:
+                options["temp"] = args["temp"]
+            if args.get("finger_control"):
+                if args.get("post_layout"):
+                    raise ValueError("Finger control accepts only a pre-layout schematic.")
+                units, changed = finger_control(text, prof)
+            if args.get("target_vout") is not None or args.get("trim_limit_uv") is not None:
+                if args.get("finger_control"):
+                    raise ValueError("Measure untrimmed finger control separately")
+                options.update(target_vout=args.get("target_vout"), trim_limit_uv=args.get("trim_limit_uv"))
+            out = measure_ota(text, workdir=str(ctx.path("ngspice")), **options)
+            if args.get("finger_control"):
+                path_control = ctx.path("finger-control.spice")
+                path_control.write_text(units)
+                r.artifacts["finger_control"] = runio.rel(path_control)
+                control = measure_ota(units, workdir=str(ctx.path("unit_fingers")), **options)
     except ValueError as exc:
         r.set("FAIL", str(exc))
         r.issue(
@@ -196,6 +212,8 @@ def ota(args, ctx) -> Result:
         f"gain={m['gain_db']:.1f} dB, BW={m.get('bw_hz', float('nan')):.3g} Hz, "
         f"UGF={m.get('ugf_hz', float('nan')):.3g} Hz, PM={m.get('phase_margin_deg', float('nan')):.0f} deg"
     )
+    if "trim_uv" in m:
+        head += f", calibrated differential trim={m['trim_uv']:.6g} uV"
     spec = args.get("spec")
     if spec:
         ok = apply(r, m, spec, source=_stage_name(args), profile=prof)
@@ -206,6 +224,18 @@ def ota(args, ctx) -> Result:
         suffix = _op_cap(r, m, "amplifier")
         if suffix:
             r.set("PARTIAL", r.summary + suffix)
+    if control is not None:
+        probe = control["metrics"]
+        complete = probe.get("op_confirmed") is True and all(
+            math.isfinite(probe.get(key, math.nan)) for key in ("vout_dc_v", "gain_db", "idd_ua")
+        )
+        comparison = dict(instances=changed, metrics=probe, warnings=control.get("warnings", []),
+                          status="PASS" if complete else "PARTIAL", scope="diagnostic only")
+        if complete and "vout_dc_v" in m:
+            comparison["delta_vout_dc_v"] = probe["vout_dc_v"] - m["vout_dc_v"]
+        r.metrics["finger_control"] = comparison
+        if not complete and r.status == "PASS":
+            r.set("PARTIAL", r.summary + ". Unit-finger control incomplete.")
     r.next = [f"mg layout generate {runio.rel(path)}"]
     record(args.get("design"), stage=_record_stage(args), status=r.status)
     return r

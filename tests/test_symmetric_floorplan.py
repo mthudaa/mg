@@ -58,8 +58,10 @@ def _box(pl, sizes, d):
 class Symmetry(unittest.TestCase):
 
     def test_every_pair_is_mirrored_about_the_axis(self):
+        # One axis for the whole circuit is what row_packing=False promises;
+        # test_row_packing.py holds merged rows to an axis per pair.
         for name in SYMMETRIC:
-            ctx, cfg, sizes, sym, pl = _plan(name)
+            ctx, cfg, sizes, sym, pl = _plan(name, row_packing=False)
             self.assertEqual(ctx.metrics["floorplan"], "symmetric", name)
             for p in sym.pairs:
                 a, b = _box(pl, sizes, p.left), _box(pl, sizes, p.right)
@@ -194,7 +196,8 @@ class Fallbacks(unittest.TestCase):
     def test_wider_channels_keep_the_symmetry(self):
         # the routability loop widens channels and re-places; the result
         # must still be symmetric, or widening would trade matching for wire
-        ctx, cfg, sizes, sym, pl = _plan("strongarm", channel_x=11.0, channel_y=20.0)
+        ctx, cfg, sizes, sym, pl = _plan("strongarm", channel_x=11.0, channel_y=20.0,
+                                         row_packing=False)
         for p in sym.pairs:
             a, b = _box(pl, sizes, p.left), _box(pl, sizes, p.right)
             self.assertAlmostEqual(a[2], -b[0], places=6)

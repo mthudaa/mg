@@ -438,24 +438,6 @@ def write_librelane_config(
     return path
 
 
-def _die_area(modules: Sequence[Module], margin: float) -> List[float]:
-    """A die big enough for the macros laid side by side, plus margin."""
-    import re
-
-    total_w, max_h = 0.0, 0.0
-    for m in modules:
-        lef = m.path("lef")
-        if not lef:
-            continue
-        mm = re.search(r"SIZE\s+([\d.]+)\s+BY\s+([\d.]+)", open(lef).read())
-        if mm:
-            total_w += float(mm.group(1)) + margin
-            max_h = max(max_h, float(mm.group(2)))
-    if total_w <= 0:
-        total_w, max_h = 100.0, 100.0
-    return [0.0, 0.0, round(total_w + margin, 3), round(max_h + 2 * margin, 3)]
-
-
 def write_info_yaml(
     top: str,
     modules: Sequence[Module],
@@ -572,8 +554,12 @@ def _profile_env(pdk: Optional[str]):
         return contextlib.nullcontext()
 
 
-def _local_container_image(image: str):
+def _local_container_image(image: str, pdk: Optional[str] = None):
     """(available, reason): docker on a local Unix endpoint with `image` already present.
+
+    With ``pdk``, the image's Magic must also be new enough for the installed
+    techfile. An older Magic only prints an error, loses the design rules and
+    can then loop forever while it reads a DEF file.
 
     Never pulls an image and never sends project data to a remote Docker daemon.
     """
@@ -599,7 +585,30 @@ def _local_container_image(image: str):
         return False, f"LibreLane image {image} is not present locally; it is not pulled automatically"
     except (OSError, subprocess.SubprocessError) as exc:
         return False, f"LibreLane image check failed: {exc}"
-    return True, ""
+    return _image_magic_supports(image, pdk) if pdk else (True, "")
+
+
+def _image_magic_supports(image: str, pdk: str):
+    """(supported, reason): compare the image's Magic with the installed techfile."""
+    from mg import config
+
+    with _profile_env(pdk):
+        needed = config.required_magic_version()
+    command = ["docker", "run", "--rm", "--network", "none", "--entrypoint", "magic", image, "--version"]
+    try:
+        output = subprocess.run(command, capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"cannot read the Magic version of {image}: {exc}"
+    found = re.search(r"(\d+)\.(\d+)\.(\d+)", output)
+    if not found:
+        return False, f"cannot read the Magic version of {image}"
+    if tuple(map(int, found.groups())) >= needed:
+        return True, ""
+    return False, (
+        f"Magic {found[0]} in {image} is older than {'.'.join(map(str, needed))}, which the installed "
+        f"{pdk} techfile requires. Set MG_LIBRELANE_IMAGE_ID to a local image with a newer Magic "
+        "(docs/guides/rtl.md)"
+    )
 
 
 def _bind_mounts_work(image: str, repo_root: str) -> bool:
@@ -709,7 +718,7 @@ def _run_in_image(
     from mg.container_workspace import _mapped_config, container_path, execute_streamed
     from mg.output_paths import output_root
 
-    ok, reason = _local_container_image(image)
+    ok, reason = _local_container_image(image, pdk)
     if not ok:
         return {"status": "NOT AVAILABLE", "reason": reason, "config": config_path}
     try:

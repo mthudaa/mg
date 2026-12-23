@@ -42,7 +42,7 @@ from mg.design_context import (
     BoundingBox, DesignContext, Device, Net, Obstacle, PinAccessPoint,
 )
 from mg.pdk_rules import get_rules
-from mg.router import GridRouter, RouterConfig
+from mg.router import GridRouter, RouterConfig, snap_to_grid
 
 QUIET = RouterConfig(verbosity=0)
 
@@ -725,6 +725,102 @@ def test_a_congestion_failure_keeps_what_it_already_routed():
                   "reachable terminals stay routed, failure still reported",
                   f"segments={len(routed_geometry)} failed={res['failed']} "
                   f"complete={complete} shorts={v['shorts']}", ok)
+
+
+def _pocket(ctx, x, y):
+    """Foreign metal on all four sides of a point: a legal landing that no wire can leave."""
+    for layer in ("met1", "met2", "met3", "met4"):
+        for bb in (BoundingBox(x - 1.6, y - 0.9, x - 0.9, y + 0.9),
+                   BoundingBox(x + 0.9, y - 0.9, x + 1.6, y + 0.9),
+                   BoundingBox(x - 1.6, y + 0.9, x + 1.6, y + 1.6),
+                   BoundingBox(x - 1.6, y - 1.6, x + 1.6, y - 0.9)):
+            ctx.add_obstacle(Obstacle(layer=layer, bbox=bb, owner="CAGE", kind="blockage", net="OTHER"))
+
+
+def _railed(ctx, boxed, ring="N1"):
+    """Supply net N1: three devices, a met5 rail with three met3 drops, and a ring contact beyond it.
+
+    The drops in ``boxed`` stand in a pocket of foreign metal, as between a
+    guard-ring contact and the routes of two pins.
+    """
+    for i, x in enumerate((0.0, 8.0, 16.0)):
+        add_terminal(ctx, f"D{i}", "p", "N1", x, 0.0, orientation=90)
+    add_terminal(ctx, "RING", "tap", ring, 8.0, 40.0, layer="met3", orientation=270)
+    drops = [snap_to_grid(ctx, x, 24.0, QUIET) for x in (0.0, 8.0, 16.0)]
+    y = drops[0][1]
+    ctx.add_obstacle(Obstacle(layer="met5", bbox=BoundingBox(-2.0, y - 1, 18.0, y + 1),
+                              owner="RAIL_N1", kind="power_rail", net="N1"))
+    for k, (x, y) in enumerate(drops):
+        for layer in ("met3", "met4", "met5"):
+            ctx.add_obstacle(Obstacle(layer=layer, bbox=BoundingBox(x - .25, y - .25, x + .25, y + .25),
+                                      owner="RAIL_N1", kind="power_via", net="N1"))
+        ctx.nets["N1"].terminals.append(("RAIL_N1", f"tap{k}"))
+        ctx.add_access_point(PinAccessPoint(instance="RAIL_N1", terminal=f"tap{k}", net="N1", layer="met3",
+                                            x=x, y=y, orientation=270.0, width=0.5))
+        if k in boxed:
+            _pocket(ctx, x, y)
+
+
+def test_a_rail_drop_in_a_pocket_does_not_fail_its_net():
+    """The rail joins its own drops, so one that no wire can reach is not an open.
+
+    On a tall SG13 OTA the middle drop stood between a guard-ring contact and
+    the routes of two pins. The router gave the whole supply up there, before
+    it reached the outer ring: a real open, from a drop that needed no wire.
+    """
+    ctx = make_ctx("t18")
+    _railed(ctx, boxed=(1,))
+    _r, res = route(ctx)
+    v = conn.verify(ctx)
+    assert res["failed"] == [], [f.detail for f in ctx.failures]
+    assert ctx.routed_nets["N1"].complete
+    assert v["opens"] == 0 and v["shorts"] == 0, v["open_details"]
+
+
+def test_a_rail_that_no_wire_reaches_is_still_an_open():
+    """The exception is for a drop whose rail is attached elsewhere, not for the rail."""
+    ctx = make_ctx("t19")
+    _railed(ctx, boxed=(0, 1, 2), ring="N2")  # a wire to a ring on N1 could cross the rail on met5
+    _r, res = route(ctx)
+    assert res["failed"] == ["N1"]
+    assert not ctx.routed_nets["N1"].complete
+    assert any("could not attach terminal group" in f.detail for f in ctx.failures), [f.detail for f in ctx.failures]
+    open_net, = conn.verify(ctx)["open_details"]
+    assert open_net.endswith("{D0.p, D1.p, D2.p} | {RAIL_N1.tap0, RAIL_N1.tap1, RAIL_N1.tap2}")
+
+
+def test_a_guard_ring_is_reached_through_any_contact_that_is_free():
+    """The contacts of a ring are one conductor, and the router picks one by position.
+
+    The professional profile puts two input pins on either side of the contact
+    in the middle of an edge. The net failed there, with three free contacts left.
+    """
+    contacts = [(8.0, 30.0), (8.0, -30.0), (40.0, 0.0), (-24.0, 0.0)]
+    first_choice_was_walled = set()
+    for walled in ([], [0], [1], [2], [3], [0, 1, 2]):
+        ctx = make_ctx("t20")
+        for i, x in enumerate((0.0, 8.0, 16.0)):
+            add_terminal(ctx, f"D{i}", "p", "N1", x, 0.0, orientation=90)
+        for i, (x, y) in enumerate(contacts):
+            ctx.device_bboxes[f"C{i}"] = BoundingBox(x - 1, y - 1, x + 1, y + 1)
+        ctx.nets["N1"].terminals.append(("GUARD_outer_power", "tap"))
+        points = [snap_to_grid(ctx, x, y, QUIET) for x, y in contacts]
+        for i, (x, y) in enumerate(points):
+            ctx.add_access_point(PinAccessPoint(instance="GUARD_outer_power", terminal="tap", net="N1",
+                                                layer="met3", x=x, y=y, orientation=0, width=0.5))
+            ctx.add_obstacle(Obstacle(layer="met3", bbox=BoundingBox(x - .25, y - .25, x + .25, y + .25),
+                                      owner="GUARD_outer_power", kind="guardring", net="N1"))
+            if i in walled:
+                _pocket(ctx, x, y)
+        router = GridRouter(ctx, QUIET)
+        first = router._chosen_access[("GUARD_outer_power", "tap")]
+        first_choice_was_walled.add(points.index((first.vx, first.vy)) in walled)
+        res = router.run()
+        assert res["failed"] == [], (walled, [f.detail for f in ctx.failures])
+        assert ctx.routed_nets["N1"].complete and conn.verify(ctx)["shorts"] == 0
+        ends = {(round(x, 2), round(y, 2)) for s in ctx.segments for x, y in ((s.x1, s.y1), (s.x2, s.y2))}
+        assert len(ends & {(round(x, 2), round(y, 2)) for x, y in points}) == 1
+    assert first_choice_was_walled == {True, False}
 
 
 def test_a_terminal_with_no_access_point_fails_the_internal_gate():

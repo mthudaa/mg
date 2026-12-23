@@ -534,6 +534,15 @@ class Testbench:
             for line_text in self.netlist.splitlines()
             if not line_text.strip().lower().startswith((".lib", ".include"))
         ]
+        if self.profile.family == "gf180" and not self.mismatch:
+            from mg.model_fingers import model_fingers
+
+            keep = [
+                model_fingers(line, self.profile)
+                if i + 1 == len(keep) or not keep[i + 1].lstrip().startswith("+")
+                else line
+                for i, line in enumerate(keep)
+            ]
         if self.vsubs_dc_return:
             # Give the isolated capacitance reference a DC solution without
             # shorting it to VSS or changing the archived extraction.
@@ -541,16 +550,22 @@ class Testbench:
             keep.insert(end, "R_mbg_vsubs_dc VSUBS VSS 1e12")
         return "\n".join(keep).strip()
 
+    @staticmethod
+    def is_ground(node: str) -> bool:
+        return node.casefold() in ("0", "gnd")
+
     def _stimulus(self) -> List[str]:
         self.validate_stimulus()
         lines = []
-        for i, (node, val) in enumerate(self.supplies.items()):
-            lines.append(f"V{'supply%d' % i} {node} 0 {val}")
-        for i, (node, val) in enumerate(self.sources.items()):
-            if isinstance(val, str):  # a full source expression
-                lines.append(f"Vsrc{i} {node} 0 {val}")
-            else:
-                lines.append(f"Vsrc{i} {node} 0 {val}")
+        for prefix, values in (("Vsupply", self.supplies), ("Vsrc", self.sources)):
+            for i, (node, val) in enumerate(values.items()):
+                # ngspice aliases GND to node 0. Even a zero-volt source
+                # from ground to itself makes the MNA system singular.
+                if self.is_ground(node):
+                    if float(val) != 0.0:
+                        raise ValueError(f"Cannot drive ngspice ground {node} above or below zero")
+                    continue
+                lines.append(f"{prefix}{i} {node} 0 {val}")
         for node, spec in self.loads.items():
             lines.append(f"C_load_{node} {node} 0 {spec}")
         for i, (node, val) in enumerate(self.isources.items()):
@@ -569,6 +584,10 @@ class Testbench:
             parts = line.split()
             if not parts or parts[0].startswith((".", "*", "+")):
                 continue
+            if parts[0][0].lower() == "d" and len(parts) >= 4:
+                section = self.profile.data.get("ngspice", {}).get("sections", {}).get("diode", {})
+                if parts[3].lower() in section.get("models", ()) and "diode" not in kinds:
+                    kinds.append("diode")
             for tok in parts[1:]:
                 if "=" in tok:
                     break
@@ -635,19 +654,17 @@ class Testbench:
                 head.append(f".param {mc['mismatch_param']}=1")
             else:
                 head.append(".param sw_stat_mismatch=1")
-        if mc and self.seed is not None and mc.get("seed_option"):
+        if self.seed is not None:
             # ngspice's AGAUSS in a model card ignores `set seed`; only the
             # `.option seed` form makes a run reproducible.
-            head.append(f".option {mc['seed_option']}={self.seed}")
+            head.append(f".option seed={self.seed}")
         if self.temp is not None:
             head.append(f".temp {self.temp}")
 
         inst = f"Xdut {' '.join(self.ports)} {self.cell}"
         body = head + ["", self._core(), ""] + self._stimulus() + [inst, ""]
         body += list(analysis_lines)
-        pre = (
-            [f"set seed={self.seed}"] if self.seed is not None and not (mc and mc.get("seed_option")) else []
-        )
+        pre = []
         # In a concurrent PVT sweep ngspice's own worker pool can saturate
         # the host. Keep the default for standalone simulations.
         threads = os.environ.get("MG_NGSPICE_THREADS")
@@ -731,6 +748,8 @@ class Testbench:
 
     def _source_name(self, node: str) -> str:
         """The ngspice source driving ``node`` (or ``temp``)."""
+        if self.is_ground(node):
+            raise ValueError("Cannot sweep ngspice ground")
         if node.lower() == "temp":
             return "temp"
         for prefix, mapping in (("Vsrc", self.sources), ("Vsupply", self.supplies)):

@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import subprocess
+from pathlib import Path
 import tempfile
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence
@@ -279,9 +280,9 @@ def _result_pdk_name(result: Dict) -> str:
 def _metal_layers(result: Dict) -> Dict[str, tuple]:
     pdk = getattr(result.get("context"), "pdk", None)
     if pdk is None:
-        import glayout
+        from mg.glayout_devices import mapped_pdk
 
-        pdk = getattr(glayout, _result_profile(result).glayout_pdk)
+        pdk = mapped_pdk(_result_profile(result))
     layers = getattr(pdk, "routing_metals", [f"met{i}" for i in range(1, 6)])
     return {key: tuple(pdk.get_glayer(key)) for key in layers}
 
@@ -719,7 +720,27 @@ def validate_macro_bundle(result: Dict, out: Optional[OutputSet], *, persist: bo
             for i, item in enumerate((result.get("drc_signoff") or {}).get("results", []))
         ]
         for prefix, check in compatibility_checks:
-            if check.get("compatibility"):
+            compat = check.get("compatibility") or {}
+            if compat.get("patch") == "ihp-magic-cif-bloat-all":
+                # This build changes the Magic interpreter, not the deck.
+                # Verify the actual binaries and archived provenance rather
+                # than requiring technology files which were never patched.
+                try:
+                    engine = Path(compat["engine"])
+                    library = engine.parent.parent / "lib/magic/tcl/tclmagic.so"
+                    evidence = json.loads(Path(out.files[f"{prefix}_manifest"]).read_text())
+                    if (
+                        evidence != compat
+                        or compat["deck_modified"] is not False
+                        or compat["installed_pdk_modified"] is not False
+                        or _digest(engine) != compat["binary_sha256"]
+                        or _digest(library) != compat["library_sha256"]
+                        or _digest(compat["stock"]) != compat["stock_sha256"]
+                    ):
+                        block_issues.append(f"invalid {prefix} HBT checker evidence")
+                except (KeyError, ValueError, TypeError, OSError):
+                    block_issues.append(f"missing {prefix} HBT checker evidence")
+            elif compat:
                 for suffix in ("original_tech", "patched_tech", "rcfile", "manifest"):
                     key = f"{prefix}_{suffix}"
                     if not out.files.get(key) or not os.path.isfile(out.files[key]):

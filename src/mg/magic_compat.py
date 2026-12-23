@@ -25,6 +25,14 @@ _OLD_RULE = (
     'pdiffres,mvpdiffres,pfet,mvpfet,mvnvaractor\n and-not dnwell,nwell'
 )
 _NEW_RULE = _OLD_RULE.replace('and-not dnwell,nwell', 'and-not dnwell,nwell,nbase')
+_SKY_RESISTOR = {"poly": (66, 20), "marker": (66, 13), "rpm": (86, 20), "urpm": (79, 20)}
+_RESISTOR_WIDTH = '  width {0} 350 "{0} resistor width < %d (P+ poly.1a)"'
+_RESISTOR_EDGES = (
+    '  edge4way (~({0},xpc))/a {0}/a 350 {0}/a 0 0 \\\n'
+    '\t"{0} resistor width < %d (P+ poly.1a)"\n'
+    '  edge4way xpc/a {0}/a 340 {0}/a 0 0 \\\n'
+    '\t"{0} resistor body < %d (PDK minimum length 0.50um)"'
+)
 _MARKER = '* MG native vertical-PNP terminal order EBC -> CBE (mg.pnp-order/1)'
 _PNP_MODELS = {'pnp_10p00x00p42', 'pnp_05p00x00p42', 'pnp_10p00x10p00', 'pnp_05p00x05p00'}
 _NPN_MODELS = {
@@ -565,9 +573,53 @@ def narrow_urpm_cell(gds_path, cell):
     return round(right - left, 6) in (0.35, 0.69) and not gdstk.boolean(poly, masks, "not")
 
 
-def prepare_magic_technology(workdir, cfg, *, pvar=False, urpm=False):
+def short_poly_resistor(gds_path):
+    """True when a SKY130 precision resistor is 0.50 um long, the PDK minimum.
+
+    The marker ends lie inside the poly and its sides on the poly edge, so the
+    ends give the width in any orientation.
+    """
+    import klayout.db as db
+
+    layout, options, wanted = db.Layout(), db.LoadLayoutOptions(), db.LayerMap()
+    for index, spec in enumerate(_SKY_RESISTOR.values()):
+        wanted.map(db.LayerInfo(*spec), index)
+    options.set_layer_map(wanted, False)
+    try:
+        layout.read(str(gds_path), options)
+    except RuntimeError:
+        return False
+    masks = {name: layout.layer(*spec) for name, spec in _SKY_RESISTOR.items()}
+    for top in layout.top_cells():
+        poly, marker, rpm, urpm = (
+            db.Region(top.begin_shapes_rec(masks[n])).merged() for n in ("poly", "marker", "rpm", "urpm")
+        )
+        for body in (marker & (rpm + urpm)).merged().each():
+            ends = db.Region(body).edges().inside_part(poly).length() / 2
+            if ends and body.area() / ends * layout.dbu < 0.51 - 1e-9:
+                return True
+    return False
+
+
+def patch_poly_resistor_rule(text):
+    """Apply the 0.35 um precision resistor rule to the width only.
+
+    Magic counts 0.08 um at each contact as terminal, so a resistor of the PDK
+    minimum length, 0.50 um, has a 0.34 um body. ``width`` measures every
+    direction and rejects it, including the cell the PDK itself generates.
+    The replacement keeps 0.35 um across the body and requires 0.50 um along it.
+    """
+    for name in ("xhrpoly", "uhrpoly"):
+        old = _RESISTOR_WIDTH.format(name)
+        if text.count(old) != 1:
+            return text, False
+        text = text.replace(old, _RESISTOR_EDGES.format(name))
+    return text, True
+
+
+def prepare_magic_technology(workdir, cfg, *, pvar=False, urpm=False, resistor=False):
     """Create a per-run technology/rcfile pair plus complete provenance."""
-    if cfg.pdk.lower() != ("sky130a" if urpm else "gf180mcud"):
+    if cfg.pdk.lower() != ("sky130a" if urpm or resistor else "gf180mcud"):
         return None
     source = Path(cfg.magic_techfile)
     if not source.is_file():
@@ -580,6 +632,10 @@ def prepare_magic_technology(workdir, cfg, *, pvar=False, urpm=False):
         new = " templayer mg_urpm URPM\n mask-hints URPM\n" + old
         applied = text.count(old) == 1 and "mask-hints URPM" in text and "templayer mg_urpm" not in text
         fixed = text.replace(old, new, 1)
+        if resistor and applied:
+            fixed, applied = patch_poly_resistor_rule(fixed)
+    elif resistor:
+        fixed, applied = patch_poly_resistor_rule(text)
     else:
         fixed, applied = patch_pvar_import(text) if pvar else patch_native_nbase_rule(text)
     if not applied:
@@ -630,16 +686,18 @@ def prepare_magic_technology(workdir, cfg, *, pvar=False, urpm=False):
             installed_pdk_modified=False,
             reason="preserve the drawn URPM mask on GDS import for rpm.1",
         )
+    if resistor:
+        record.update(
+            patch="sky130-urpm-import+poly-resistor-length" if urpm else "sky130-poly-resistor-length",
+            original_expression=_RESISTOR_WIDTH.format("uhrpoly"),
+            patched_expression=_RESISTOR_EDGES.format("uhrpoly"),
+            installed_pdk_modified=False,
+            reason="0.35 um is a width rule; the PDK allows L = 0.50 um, which Magic reads as a 0.34 um body",
+        )
     path = root / 'provenance.json'
     path.write_text(json.dumps(record, indent=2) + '\n')
     record['manifest'] = str(path)
     return record
-
-
-def supported_pnp_models(cfg):
-    """Compatibility view of the evidence-backed BJT catalogue."""
-    mappings, evidence = supported_bjt_mappings(cfg)
-    return set(mappings) & _PNP_MODELS, evidence
 
 
 def _pnp_mappings(models):

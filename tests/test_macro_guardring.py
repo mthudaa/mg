@@ -134,3 +134,138 @@ def test_compact_keeps_core_clearance_and_all_ring_roles(mode):
     assert base["rings"][0]["bounds"] == new["rings"][0]["bounds"]
     assert [(r["role"], r["net"]) for r in new["rings"]] == [
         (r["role"], r["net"]) for r in base["rings"]]
+
+
+# -- a ring contact keeps clear of the metal of other nets --------------------
+
+OWN = ('guardring', 'guardring_drop', 'power_via', 'power_rail', 'macro_pin', 'macro_pin_landing', 'macro_pin_via')
+
+
+def framed(width, height, macro=None, pdk='sg13g2'):
+    """Frame, rails, rings and pins around a plain SG13 core, drawn in the order of the pipeline."""
+    from gdsfactory import Component
+    from mg.design_context import BoundingBox, DesignContext, Net, PinAccessPoint
+    from mg.ihp_context import SG13Technology
+    from mg.macro import MacroConfig, plan_macro_bounds, prepare_macro
+    from mg.pdk_profile import resolve
+    from mg.pdk_rules import get_rules
+    from mg.power import add_power_rails
+    from mg.router import RouterConfig
+
+    profile = resolve(pdk)
+    tech = SG13Technology(profile)
+    ctx = DesignContext(name='ring_test', pdk=tech, rules=get_rules(tech))
+    ctx.power_nets.add('VDD')
+    ctx.ground_nets.add('VSS')
+    ctx.top_ports = ['INP', 'INN', 'BIAS', 'OUT', 'VDD', 'VSS']
+    ctx.nets = {name: Net(name) for name in ctx.top_ports}
+    for name, x, y in (('INP', 0.1, 0.4), ('INN', 0.3, 0.4), ('BIAS', 0.2, 0.1), ('OUT', 0.9, 0.5)):
+        ctx.add_access_point(PinAccessPoint('D', name, name, 'met2', x * width, y * height, 0, width=0.5))
+    top = Component()
+    top.add_polygon([(0, 0), (width, 0), (width, height), (0, height)], layer=tech.get_glayer('met1'))
+    ctx.component = top
+    core = ctx.device_bboxes['core'] = BoundingBox(0, 0, width, height)
+    config = MacroConfig.from_dict(
+        {'guardring': 'ordinary', 'supplies': {'power': 'VDD', 'ground': 'VSS'}, **(macro or {})}
+    )
+    rcfg = RouterConfig.for_profile(profile, verbosity=0)
+    plan_macro_bounds(ctx, top, tech, config, rcfg)
+    add_power_rails(
+        ctx, top, tech, rcfg.supply_rail_layer, rcfg.access_layer, verbosity=0, bbox=core, router_config=rcfg
+    )
+    prepare_macro(ctx, top, tech, config, rcfg)
+    return ctx
+
+
+def meetings(ctx):
+    """Pairs of MG's own shapes of different nets that are closer than metal spacing."""
+    own = [o for o in ctx.obstacles if o.kind in OWN]
+    return {
+        (a.owner, b.owner, a.layer)
+        for i, a in enumerate(own)
+        for b in own[i + 1 :]
+        if a.layer == b.layer
+        and a.net != b.net
+        and a.bbox.inflate(ctx.rules.min_spacing(a.layer) - 1e-6).overlaps(b.bbox)
+    }
+
+
+def contacts(ctx, role):
+    return [(ap.x, ap.y) for net in ('VDD', 'VSS') for ap in ctx.net_to_access[net] if ap.instance == 'GUARD_' + role]
+
+
+# One routing track is 0.96 um here: a sweep of 1 um meets every phase of the grid.
+PHASES = [round(0.08 * i, 2) for i in range(13)]
+
+
+@pytest.mark.parametrize('pdk', ['sg13g2', 'sg13cmos5l'])
+@pytest.mark.parametrize('width', [30.0, 25.9])  # three rail drops: one above the middle of the core
+def test_ring_contacts_clear_rail_drops_and_pins_at_every_grid_phase(width, pdk):
+    """The supply rails and the pins sit where a ring has the middle of its side."""
+    for phase in PHASES:
+        assert not meetings(framed(width, 40 + phase, pdk=pdk)), f'core height {40 + phase}'
+        assert not meetings(framed(width + phase, 40, pdk=pdk)), f'core width {width + phase}'
+
+
+def test_a_pin_at_a_requested_position_stays_and_the_contact_steps_aside():
+    moved = 0
+    for phase in PHASES:
+        plain = framed(30, 40 + phase)
+        middle = plain.rules.snap(plain.macro_bbox.height / 2)
+        pins = {'OUT': {'edge': 'E', 'offset': middle, 'width': 2.0, 'height': 2.0}}
+        ctx = framed(30, 40 + phase, {'pins': pins})
+        pin = next(p for p in ctx.macro_interface['pins'] if p['name'] == 'OUT')
+        assert abs((pin['rect'][1] + pin['rect'][3]) / 2 - ctx.macro_bbox.ymin - middle) < 1e-6
+        assert not meetings(ctx), f'core height {40 + phase}'
+        moved += set(contacts(ctx, 'outer_power')) != set(contacts(plain, 'outer_power'))
+    assert moved
+
+
+def drawn_contacts(blocks, mode='ordinary'):
+    """Contacts of the GF180 rings with foreign metal at ``blocks`` (boxes on met3)."""
+    from mg.design_context import BoundingBox, Obstacle
+    from mg.macro_guardring import add_macro_guardrings, plan_guardring_bounds
+
+    ctx, top, pdk, cfg, rcfg = fixture(mode)
+    ctx.macro_bbox = plan_guardring_bounds(ctx, pdk, cfg).inflate(6)
+    for box in blocks:
+        ctx.add_obstacle(Obstacle('met3', BoundingBox(*box), owner='X', kind='power_via', net='other'))
+    add_macro_guardrings(ctx, top, pdk, cfg, rcfg)
+    from mg.router import grid_params
+
+    return {i: [(a.x, a.y) for a in ctx.net_to_access[n] if a.instance == 'GUARD_' + i] for i, n in (
+        ('inner_ground', 'vss'), ('outer_power', 'vdd'))}, grid_params(ctx, rcfg)[1], ctx.rules
+
+
+def test_a_contact_leaves_the_middle_only_when_it_must_and_only_as_far_as_it_must():
+    free, pitch, rules = drawn_contacts([])
+    north = max(free['inner_ground'], key=lambda p: p[1])
+    block = (north[0] - 0.2, north[1] - 0.2, north[0] + 0.2, north[1] + 0.2)
+    moved, _, _ = drawn_contacts([block])
+    assert moved['outer_power'] == free['outer_power']
+    assert [p for p in moved['inner_ground'] if p != max(moved['inner_ground'], key=lambda p: p[1])] == [
+        p for p in free['inner_ground'] if p != north
+    ]
+    x, y = max(moved['inner_ground'], key=lambda p: p[1])
+    need = 0.2 + rules.min_spacing('met3') + rules.via_footprint('met2', 'met3') / 2
+    tracks = round(abs(x - north[0]) / pitch)
+    assert y == north[1] and abs(abs(x - north[0]) - tracks * pitch) < 0.01
+    assert tracks * pitch >= need - 0.01 > (tracks - 1) * pitch
+
+
+def test_a_side_without_room_gets_no_contact_but_a_ring_keeps_one():
+    free, _, _ = drawn_contacts([])
+    points = free['inner_ground']
+    north, south = max(p[1] for p in points), min(p[1] for p in points)
+    west, east = min(p[0] for p in points), max(p[0] for p in points)
+    walls = [
+        (-50, north - 0.2, 60, north + 0.2),
+        (-50, south - 0.2, 60, south + 0.2),
+        (west - 0.2, -50, west + 0.2, 60),
+    ]
+    left, _, _ = drawn_contacts(walls[:1])
+    assert sorted(left['inner_ground']) == sorted(p for p in points if p[1] != north)
+    left, _, _ = drawn_contacts(walls)
+    assert left['inner_ground'] == [p for p in points if p[0] == east]
+    with pytest.raises(ValueError, match='GUARD_inner_ground'):
+        drawn_contacts([*walls, (east - 0.2, -50, east + 0.2, 60)])

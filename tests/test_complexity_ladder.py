@@ -135,6 +135,9 @@ def run_layout(name, with_checks):
         result_path.write_text(json.dumps(envelope, indent=2) + "\n")
     metrics = envelope.get("metrics") or {}
     artifacts = envelope.get("artifacts") or {}
+    unified = metrics.get("routing_style") == "unified"
+    if unified:
+        metrics, artifacts = _unified_result(metrics, artifacts)
     required = ("gds", "lvs_report", "pex_spice", "drc_summary") if with_checks else ("gds",)
     ready = all(artifacts.get(key) and (REPO / artifacts[key]).is_file()
                 and (REPO / artifacts[key]).stat().st_size > 0 for key in required)
@@ -142,6 +145,7 @@ def run_layout(name, with_checks):
     if with_checks and artifacts.get("drc_summary"):
         try:
             report = json.loads((REPO / artifacts["drc_summary"]).read_text())
+            report = report["drc_signoff"] if unified else report
             engines = {r["engine"]: r for r in report.get("results", [])}
             engine_checks = report.get("verdict") == "PASS" and all(
                 engine in engines and engines[engine].get("status") == "CLEAN"
@@ -161,6 +165,17 @@ def run_layout(name, with_checks):
         "result": str(result_path.relative_to(REPO)) if result_path.is_relative_to(REPO) else str(result_path),
         "summary": envelope.get("summary", "No result"),
     }
+
+
+def _unified_result(metrics, artifacts):
+    """Unified layouts (used for biased bodies) keep all checks in one report."""
+    clean = metrics.get("internal") is True
+    metrics = dict(metrics, internal_clean=clean, total_nets=metrics.get("nets"),
+                   routed_nets=metrics.get("nets") if clean else None,
+                   drc_magic="DRC: CLEAN" if metrics.get("drc") is True else "DRC: FAIL",
+                   lvs_match=metrics.get("lvs") is True)
+    report = artifacts.get("report")
+    return metrics, dict(artifacts, lvs_report=report, drc_summary=report, pex_spice=artifacts.get("pex"))
 
 
 def acceptance_failures(row, full):

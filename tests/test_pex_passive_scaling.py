@@ -1,64 +1,92 @@
-"""PEX netlists: subcircuit passives get their geometry in real units.
+"""PEX netlists give device geometry in real units, never through `.option scale`.
 
-Magic writes `.option scale=5n` and device geometry in those units. ngspice
-scales MOSFET geometry but not parameters passed to a subcircuit, so a gf180
-ppolyf_u_1k extracted as r_width=200 r_length=5000 was simulated in metres.
-"""
-import os
-import sys
-import unittest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-
-from mg.checks import rescale_subckt_passives  # noqa: E402
-
-PEX = """* NGSPICE file created from x.ext - technology: gf180mcuD
-
-.option scale=5n
-
-.subckt x A B VSS
-X0 A n1 VSS ppolyf_u_1k r_width=200 r_length=5000
-X1 A B cap_mim_2f0_m4m5_noshield c_width=1000 c_length=1000
-X2 A B VSS VSS nfet_03v3 ad=48n pd=1.04m as=48n ps=1.04m w=400 l=1600
-X3 n1 B VSS ppolyf_u r_width=1u r_length=4u
-C0 A VSS 1.2f
-.ends
+ngspice applies that option correctly to MOS W and L only. It misreads the
+junction areas Magic writes with it, and ignores it for subcircuit passives.
 """
 
+import re
+import shutil
+from pathlib import Path
 
-class PexPassiveScaling(unittest.TestCase):
+import pytest
 
-    def test_passives_rescaled_mos_untouched(self):
-        out, n = rescale_subckt_passives(PEX)
-        self.assertEqual(n, 2)
-        self.assertIn("ppolyf_u_1k r_width=1u r_length=25u", out)
-        self.assertIn("c_width=5u c_length=5u", out)
-        self.assertIn("w=400 l=1600", out)                 # MOS: ngspice scales these
-        self.assertIn("r_width=1u r_length=4u", out)       # already in units
+from mg import checks, config, pdk_profile
 
-    def test_no_scale_option_is_a_no_op(self):
-        text = PEX.replace(".option scale=5n\n", "")
-        out, n = rescale_subckt_passives(text)
-        self.assertEqual((out, n), (text, 0))
+READY = pdk_profile.load("gf180mcuD").installed() and config.resolve_magic().ok
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+def _geometry(path):
+    """Every device as (model, sorted parameters), without node names."""
+    rows = []
+    for line in Path(path).read_text().splitlines():
+        if line.startswith(("X", "D")):
+            words = line.split()
+            model = next(w for w in reversed(words) if "=" not in w)
+            rows.append((model, tuple(sorted(w for w in words if "=" in w))))
+    return sorted(rows)
 
 
-def test_diode_area_and_perimeter_rescaled_to_si():
-    from mg.checks import rescale_subckt_passives
-    text = (".option scale=5n\n"
-            "D0 vss out diode_nd2ps_03v3 pj=2560 area=409600\n"
-            "M0 d g s b nfet_03v3 w=164 l=200\n")
-    fixed, n = rescale_subckt_passives(text)
-    assert n == 1
-    line = fixed.splitlines()[1]
-    assert "area=1.024e-11" in line and "pj=1.28e-05" in line
-    assert "w=164 l=200" in fixed          # MOSFETs are left to ngspice's scale
+def test_scale_option_is_recognised():
+    assert checks.has_scale_option("* x\n.option scale=5n\n")
+    assert checks.has_scale_option(".options reltol=1e-4 SCALE = 1u\n")
+    assert not checks.has_scale_option(".option gmin=1e-15\n* .option scale=5n\n")
+    assert not checks.has_scale_option("X0 a b scale_cell\n")
+    assert checks.has_scale_option(" .OPT reltol=1e-4\n * note\n  +SCALE = 1u")
+    assert checks.has_scale_option(".options\n+ scale\n+ = 1u")
+    for comment in ("$", ";", "//"):
+        assert not checks.has_scale_option(f".option gmin=1e-12 {comment} scale=1u")
+    assert not checks.has_scale_option('.opt title="a scale=1u" xscale=1u')
+    assert not checks.has_scale_option(".opt reltol=1e-4\nX1 a b cell\n+ scale=1u")
 
 
-def test_diode_untouched_without_scale():
-    from mg.checks import rescale_subckt_passives
-    text = "D0 vss out diode_nd2ps_03v3 pj=12.8u area=10.24p\n"
-    assert rescale_subckt_passives(text) == (text, 0)
+@pytest.fixture(scope="module")
+def layout(tmp_path_factory):
+    if not READY:
+        pytest.skip("gf180mcuD and Magic required")
+    import klayout.db as db
+
+    # One NMOS of W 2 um, L 1 um on the GF180 layers, with its body tie.
+    out = tmp_path_factory.mktemp("pex") / "one.gds"
+    ly = db.Layout()
+    ly.dbu = 0.001
+    top = ly.create_cell("one")
+
+    def box(layer, x0, y0, x1, y1):
+        top.shapes(ly.layer(*layer)).insert(db.Box(x0, y0, x1, y1))
+
+    box((22, 0), 0, 0, 2200, 2000)
+    box((32, 0), -200, -200, 2400, 2200)
+    box((30, 0), 600, -300, 1600, 2300)
+    ly.write(str(out))
+    return out
+
+
+@pytest.mark.parametrize("mode", [1, 2, 3])
+def test_extraction_writes_real_junction_units(layout, tmp_path, mode):
+    gds = tmp_path / layout.name
+    shutil.copy(layout, gds)
+    with pdk_profile.load("gf180mcuD").env():
+        result = checks.run_pex(str(gds), mode=mode, workdir=str(tmp_path))
+    assert result["status"] == "PASS", result["log"]
+    text = Path(result["pex_path"]).read_text()
+    assert not checks.has_scale_option(text)
+    ((model, params),) = _geometry(result["pex_path"])
+    values = {k: checks._spice_value(v) for k, v in (p.split("=") for p in params)}
+    assert model == "nfet_03v3"
+    assert values["w"] == pytest.approx(2e-6) and values["l"] == pytest.approx(1e-6)
+    assert values["ad"] == pytest.approx(1.2e-12) and values["as"] == pytest.approx(1.2e-12)
+    assert values["pd"] == pytest.approx(5.2e-6)
+
+
+def test_scaled_extraction_is_rejected(layout, tmp_path, monkeypatch):
+    script = tmp_path / "scaled.sh"
+    text = Path(checks.IIC_PEX).read_text()
+    assert re.search(r'echo "ext2spice scale off"', text)
+    script.write_text(text.replace('echo "ext2spice scale off"', ":"))
+    monkeypatch.setattr(checks, "IIC_PEX", str(script))
+    gds = tmp_path / layout.name
+    shutil.copy(layout, gds)
+    with pdk_profile.load("gf180mcuD").env():
+        result = checks.run_pex(str(gds), mode=2, workdir=str(tmp_path))
+    assert result["status"] == "FAIL" and result["pex_path"] is None
+    assert ".option scale" in result["log"]

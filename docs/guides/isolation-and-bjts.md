@@ -1,7 +1,6 @@
 # Isolation, BJT connections and output locations
 
-GF180 layout generation supports two isolation policies. The default is
-`dnwell`; choose `auto` to omit optional isolation and retain necessary wells.
+GF180 layout generation supports two isolation policies. The default `auto` omits optional isolation and retains necessary wells.
 
 ```bash
 scripts/mg layout generate tests/netlists/inverter.spice --isolation auto
@@ -22,8 +21,8 @@ print(result["isolation"])
 
 | Policy | NMOS with body on ground | Independently biased NMOS | Native BJT wells |
 |---|---|---|---|
-| `dnwell` (default) | Deep-nwell isolation | Deep-nwell isolation | Preserved |
-| `auto` | Substrate-connected, except matching or explicit device requirements | Necessary isolated islands | Preserved |
+| `dnwell` | Deep-nwell isolation | Deep-nwell isolation | Preserved |
+| `auto` (default) | Substrate-connected, except matching or explicit device requirements | Necessary isolated islands | Preserved |
 
 Matching groups can require both NMOS devices to be isolated even when only
 one has a separately biased body. Only devices on the same body net may

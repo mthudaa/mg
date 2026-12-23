@@ -41,6 +41,36 @@ def test_context_devices_and_layers(pdk):
         config_for(text.replace("ng=2", "ng=0"), profile)
 
 
+@pytest.mark.parametrize("professional, channel_y", [(False, 26.0), (True, 26.0), (True, 6.0)])
+@pytest.mark.parametrize("pdk", IHP)
+def test_frame_of_an_ota_connects_and_balances_its_inputs(pdk, professional, channel_y):
+    """Frames that once shorted a pin to a ring contact, lost the outer ring, or crossed the inputs.
+
+    The left transistor of this pair is driven by INP, the second name of the pin group.
+    """
+    from mg.agent.handlers import subckt_ports
+    from mg.agent.handlers.layout import _unbalanced, differential_pins
+    from mg.pipeline import spice_to_gds_ctx
+    from mg.placement_engine import PlacementConfig
+    from mg.router import RouterConfig
+
+    source = (ROOT / "tests/netlists/ihp/ota.spice").read_text()
+    pins = differential_pins(subckt_ports(source)) if professional else {}
+    result = spice_to_gds_ctx(
+        source,
+        pdk=pdk,
+        verbosity=0,
+        macro_config={**pins, "guardring": "ordinary"},
+        placement_config=PlacementConfig(verbosity=0, channel_x=10.0, channel_y=channel_y, max_channel_y=60.0),
+        router_config=RouterConfig.for_profile(resolve(pdk), verbosity=0, auto_mirror=professional or None),
+    )
+    assert result["verification"]["clean"], result["verification"]
+    if professional:
+        pair, = result["context"].metrics["diff_pairs"]
+        assert {pair["p"], pair["n"]} == {"INP", "INN"} and pair["vias_p"] == pair["vias_n"] > 0
+        assert not _unbalanced(result["context"].metrics)
+
+
 @pytest.mark.parametrize("pdk", portable["PDKS"])
 def test_process_defaults(pdk):
     profile = resolve(pdk)

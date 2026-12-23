@@ -3,6 +3,7 @@
 import csv
 import json
 import math
+import re
 
 import numpy as np
 
@@ -81,6 +82,8 @@ def read_drive(path, cfg, drive):
     ):
         raise ValueError("invalid solver metadata or frequency grid")
     log = (path / "solver.log").read_text().lower()
+    if re.search(r"energy:\s*~?\s*[+-]?(?:inf|nan)", log):
+        raise ValueError("Non-finite openEMS energy history")
     issues = []
     summary = dict(steps=int(stats[2]), cells=meta["cells"], version=meta["version"])
     if cfg.get("fixed_window"):
@@ -130,6 +133,11 @@ def evaluate(kind, f, z, s, receiver="coaxial"):
     reasons = []
     metrics = {}
     omega = math.tau * f
+    if kind == "assembly":
+        for j in range(len(s)):
+            for k in range(len(s)):
+                metrics[f"s{j + 1}_{k + 1}_db"] = db(s[j, k])
+        return metrics, reasons
 
     def require(condition, why):
         if not condition:
@@ -232,6 +240,7 @@ def analyze(folder, cfg, files):
     # A small transfer must be distinguishable from the change caused by
     # dropping the final 10% of the record, even when absolute errors pass.
     probes = {
+        "assembly": [(a, b) for a in range(n) for b in range(n) if a != b],
         "loop_antenna": [(0, 1), (1, 0)],
         "transformer": [(0, 1), (1, 0)],
         "balun": [(1, 0), (2, 0)],

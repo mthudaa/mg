@@ -1,0 +1,7 @@
+* Pass --top auto, a generated component catalogue and the MOS model map.
+.include inverter.inc
+.subckt tuned_stage A OUT VDD VSS
+Xdrive A internal VDD VSS inv w0=2u
+Xcoil internal OUT mg_spiral
+Xload OUT VSS VSS mg_mom_cap
+.ends tuned_stage

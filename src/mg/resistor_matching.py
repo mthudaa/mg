@@ -227,7 +227,7 @@ def crossovers(a, ends, n, head):
         a.wire(net, 2, x + shift, mid, xx + shift)
 
 
-def fanout(a, ends, ring, head, n, vss, standalone):
+def fanout(a, ends, ring, head, n, vss, standalone, exposed=None):
     """Collect mirrored terminals on two outer M2 buses. M3 rises in free gaps."""
     top, bottom = defaultdict(list), defaultdict(list)
     for c in range(1, 2 * n + 1):
@@ -236,11 +236,14 @@ def fanout(a, ends, ring, head, n, vss, standalone):
         top[p].append((x, yt))
         bottom[q].append((x, yb))
     top[vss].append((ring.left, ring.top))
+    # Internal taps close on their local bus. Only take a vertical exit
+    # through the bank if another block or a port actually needs it.
+    external_nets = standalone or (set(top) | set(bottom) if exposed is None else exposed)
     lifts = {}
     for i, (net, pts) in enumerate(bottom.items()):
         y = ring.bottom - 1050 - i * 1200
         x = pts[0][0] - 1500
-        needs_lift = net in top or not standalone or net in standalone
+        needs_lift = net in top or net in external_nets
         if needs_lift:
             lifts[net] = x, y
         else:
@@ -262,7 +265,7 @@ def fanout(a, ends, ring, head, n, vss, standalone):
             x, start = lifts[net]
         else:
             x, start = points[0]
-        external = not standalone or net in standalone
+        external = net in external_nets
         a.wire(net, 3, x, start, edge if external else y)
         if points:
             xs = [x]

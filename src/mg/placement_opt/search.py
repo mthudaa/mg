@@ -28,8 +28,8 @@ class SearchConfig:
     area_prune: bool = True
     # Floorplan aspect ratio (layout width / height) every selectable
     # candidate must satisfy; the baseline is exempt and only reported.
-    aspect_ratio_min: float = 0.5
-    aspect_ratio_max: float = 2.0
+    aspect_ratio_min: float | None = None
+    aspect_ratio_max: float | None = None
     # Weight of the layout-quality penalty (mg.layout_quality.penalty: relative
     # active-density shortfall + 1 for a strip) in candidate ranking. 0 keeps
     # the selection exactly as without the term.
@@ -70,6 +70,8 @@ class SearchConfig:
         ):
             raise ValueError('quality_weight must be a finite nonnegative number')
         for value in (self.aspect_ratio_min, self.aspect_ratio_max):
+            if value is None:
+                continue
             if (
                 isinstance(value, bool)
                 or not isinstance(value, (int, float))
@@ -77,8 +79,8 @@ class SearchConfig:
                 or value <= 0
             ):
                 raise ValueError('aspect ratio limits must be finite positive numbers')
-        if not self.aspect_ratio_min <= 1 <= self.aspect_ratio_max:
-            raise ValueError('aspect ratio range must satisfy min <= 1 <= max')
+        if (self.aspect_ratio_min or 0) > (self.aspect_ratio_max or math.inf):
+            raise ValueError('aspect ratio range must satisfy min <= max')
         if self.max_candidates < 1 or self.max_proposals < self.max_candidates:
             raise ValueError('positive candidate budget must not exceed proposal budget')
 
@@ -94,7 +96,7 @@ def aspect_ok(candidate, baseline, cfg):
     ar = candidate.get('aspect_ratio')
     if ar is None:
         return True
-    return math.isfinite(ar) and cfg.aspect_ratio_min * (1 - TOL) <= ar <= cfg.aspect_ratio_max * (1 + TOL)
+    return math.isfinite(ar) and (cfg.aspect_ratio_min or 0) * (1 - TOL) <= ar <= (cfg.aspect_ratio_max or math.inf) * (1 + TOL)
 
 
 # Disposition an evaluator returns for a plan whose routed area is already at

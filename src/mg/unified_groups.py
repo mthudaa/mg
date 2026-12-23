@@ -216,10 +216,12 @@ def draw_bank(a, bank, vdd, vss, delta):
             gx = cx + sign * pitch // 2
             yy = y + (gy if g == first else -gy)
             if last_load:
-                yy = y - gy
-                if g == first:
-                    a.wire(g, 1, gx, yy, yy - 1000)
-                    yy -= 1000
+                # Separate the two crossing M2 tracks by 1 um. Split the
+                # offset equally at the gate contacts so both branches
+                # use the same M1 length, with no open-ended compensation.
+                contact_y = y - gy
+                yy = contact_y + (-500 if g == first else 500)
+                a.wire(g, 1, gx, contact_y, yy)
             trunk = tx if load else cx + (-gate if g == first else gate)
             a.join(g, 1, gx, yy, horizontal=True)
             a.wire(g, 2, gx, yy, trunk)
@@ -507,8 +509,14 @@ def draw_columns(a, plan, ports, vdd, vss, delta):
                 ty = channel[net]
                 for yy in sorted(set(ys)):
                     for level in (1, 2):
-                        a.join(net, level, x, yy, single=(x, yy) in compact_sites,
-                               horizontal=a.deep and (x, yy) in gate_sites)
+                        a.join(
+                            net,
+                            level,
+                            x,
+                            yy,
+                            single=(x, yy) in compact_sites,
+                            horizontal=a.deep and (x, yy) in gate_sites,
+                        )
                 a.wire(net, 3, x, min(ty, *ys), max(ty, *ys))
                 a.join(net, 2, x, ty, single=True)
         if net in channel:
@@ -521,5 +529,22 @@ def draw_columns(a, plan, ports, vdd, vss, delta):
                 left, right = min(left, px), max(right, px)
             if left != right:
                 a.wire(net, 2, left, ty, right)
+    if a.hybrid:
+        # The central channel is common to both polarities. Retain each
+        # row's own nets so that a replacement stays on its allowed side.
+        a.column_slots = []
+        for row, polarity in enumerate(("nmos", "pmos")):
+            units = [d for d in a.devices.values() if d["row"] == row]
+            terminals = {n for d in units for n in d["terminals"].values()}
+            a.column_slots.append(
+                dict(
+                    row=row,
+                    region="center",
+                    polarity=polarity,
+                    slot_side="below" if row else "above",
+                    unit_y_nm=[min(nm(d["y"]) for d in units), max(nm(d["y"] + d["h"]) for d in units)],
+                    tracks_nm={n: y for n, y in channel.items() if n in terminals},
+                )
+            )
     a.ordering.update(structure="complementary_columns", axis_nm=width // 2)
     return (width, height), ["nmos", "pmos"], [], []

@@ -41,11 +41,12 @@ def _distributed_load(port, graph, index, factor, taps):
             currents[index[tap]] += 1 / len(taps)
     drops = dict(zip(index, factor.solve(currents)))
     drops[port] = 0.0
-    peak = max(abs(drops[n] - drops[other]) * g
-               for n in index for other, g in graph[n])
-    return dict(diffusion_terminals=len(taps),
-                max_drop_mv_per_ma=round(float(max(drops.values())), 8),
-                peak_branch_ma_per_ma=round(float(peak), 8))
+    peak = max(abs(drops[n] - drops[other]) * g for n in index for other, g in graph[n])
+    return dict(
+        diffusion_terminals=len(taps),
+        max_drop_mv_per_ma=round(float(max(drops.values())), 8),
+        peak_branch_ma_per_ma=round(float(peak), 8),
+    )
 
 
 def _worst(port, graph, terminals, seen, *, resistances=None, mos=(), loads=None):
@@ -77,8 +78,13 @@ def _worst(port, graph, terminals, seen, *, resistances=None, mos=(), loads=None
     if loads is not None:
         # Exclude shorted dummies and gates. Repeated shared sites carry
         # one share for each attached finger. Preserve a direct port tap.
-        sites = [node for device in mos if not seen.issuperset(device)
-                 for node in (device[0], device[2]) if node in seen]
+        sites = [
+            node
+            for device in mos
+            if not seen.issuperset(device)
+            for node in (device[0], device[2])
+            if node in seen
+        ]
         if sites and any(n != port for n in sites):
             loads[port] = _distributed_load(port, graph, index, factor, sites)
     current = np.zeros(size)
@@ -133,8 +139,7 @@ def extracted_rc(path, pairs=(), *, plate_nodes=()):
     for port in ports:
         seen = set()
         resistances = {port: 0.0}
-        worst = _worst(port, graph, terminals, seen, resistances=resistances,
-                       mos=mos, loads=distributed)
+        worst = _worst(port, graph, terminals, seen, resistances=resistances, mos=mos, loads=distributed)
         # Report the conducting path separately from substrate, gate and
         # passive terminals. Fully shorted dummy devices carry no load.
         paths = [

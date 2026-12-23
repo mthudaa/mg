@@ -10,7 +10,16 @@ MG continues the development of [Microelectronic Block Generator (MBG)](https://
 
 [Static illustration](docs/assets/readme/mg-flow.png) · Built with [gLayout](https://pypi.org/project/glayout/) by the **OpenFASOC Team** and [gdsfactory](https://github.com/gdsfactory/gdsfactory).
 
-## What’s new in MG 0.4.0
+## What’s new in MG 0.5.0
+
+- **Free aspect ratio.** The outline follows the routed design. Blanket deep N-wells are opt-in, and device-required well isolation stays in place.
+- **Verified area search.** Compare complete layouts with horizontal and native resistor banks. Keep the selected GDS, the full RC deck and the candidate report together.
+- **Manual controls.** Lock Manhattan segments, place individual resistors at R90, or preserve the unit centres in a folded array.
+- **Generated components and hierarchy.** Connect a reusable SPICE block to an RF component, place the blocks and check the parent connections.
+
+Read the [layout controls](docs/guides/layout-controls.md) and [component guide](docs/guides/components.md) for examples and verification scope. Physical verification alone does not establish electrical performance or tapeout readiness.
+
+## MG 0.4.0
 
 - **Independent MOS body connections.** Hybrid placement reads the fourth MOS terminal and separates well domains. Try the [body-bias inverter](examples/spice/body_bias.spice) and [see the isolation guide](docs/guides/isolation-and-bjts.md#independent-mos-body-terminals) for process support.
 - **Model-aware sizing.** MG checks finger width, gate length and grid alignment before layout. Wide devices can fold across rows and use additional contacts and metal straps. [Sizing and examples](docs/guides/design-flow.md#mos-dimensions-and-parallel-devices).

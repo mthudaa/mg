@@ -12,6 +12,7 @@ from mg.macro import validate_identifier
 from mg.pdk_profile import by_name
 from mg.rtl import _number
 
+IMAGE = "rispro/librelane:3.0.17-magic706"
 CORNERS = {"nom_fast_1p32V_m40C", "nom_slow_1p08V_125C", "nom_typ_1p20V_25C"}
 SKY_CORNERS = {"nom_tt_025C_1v80", "nom_ss_100C_1v60", "nom_ff_n40C_1v95"}
 CHECKS = (
@@ -446,10 +447,8 @@ def generate(root, config, run, args, ctx, timeout):
     scl = profile.path() / "libs.tech/librelane" / profile.std_cell_library / "config.tcl"
     if not scl.is_file():
         return r.set("NOT AVAILABLE", "PDK standard-cell configuration missing")
-    image = os.environ.get("MG_LIBRELANE_IMAGE_ID")
-    if not image:
-        return r.set("NOT AVAILABLE", "Set MG_LIBRELANE_IMAGE_ID to the compatible LibreLane image ID")
-    available, reason = _local_container_image(image)
+    image = os.environ.get("MG_LIBRELANE_IMAGE_ID") or IMAGE
+    available, reason = _local_container_image(image, profile.name)
     if not available:
         return r.set("NOT AVAILABLE", reason)
     image_id = subprocess.check_output(
@@ -472,6 +471,9 @@ def generate(root, config, run, args, ctx, timeout):
     except subprocess.TimeoutExpired:
         subprocess.run(["docker", "stop", "-t", "3", name], capture_output=True, timeout=20)
         return r.set("FAIL", "LibreLane timeout")
+    except KeyboardInterrupt:  # the job was cancelled; the container would keep running
+        subprocess.run(["docker", "stop", "-t", "3", name], capture_output=True, timeout=20)
+        raise
     if proc.returncode:
         return r.set("FAIL", "LibreLane failed").issue(
             "RTL_LIBRELANE", f"exit {proc.returncode}", hint="Inspect runner.log and the failing step"

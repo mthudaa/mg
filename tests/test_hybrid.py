@@ -83,6 +83,36 @@ def test_fold_matched_pair_as_two_reflected_bands():
 
 
 @pytest.mark.parametrize("pdk", ADAPTERS)
+@pytest.mark.parametrize("count,wide,bonus", [(1, False, 3800), (2, False, 2660), (1, True, 0)])
+def test_pack_bridge_bundle_between_facing_rows(pdk, count, wide, bonus):
+    # The lower gap has 10 nm left after snapping. It must not be combined
+    # with the upper gap's remainder to create another 20 nm step.
+    trial = SimpleNamespace(
+        t=ADAPTERS[pdk],
+        hybrid={"extensions": {}},
+        rings=[
+            dict(rows=[0], device_bounds_nm=[0, 0, 2000, 3000], bounds_nm=[0, 0, 2000, 4500]),
+            dict(rows=[1], device_bounds_nm=[0, 19500, 2000, 20500], bounds_nm=[0, 18000, 2000, 22000]),
+        ],
+        floorplan=dict(
+            bridges_nm={1: 9010}, bridge_tracks=count, power_banks=["supply"] if wide else [],
+            channels=[
+                dict(region="center", tracks_nm={"lower": 6500}),
+                dict(region="center", tracks_nm={"upper": 14320}),
+            ],
+        ),
+    )
+    shifts = {}
+    trims = hybrid._vertical_trims(trial, bridge_shifts=shifts)
+    assert trims == {1: 1000 + bonus}
+    assert shifts == ({1: bonus} if bonus else {})
+    first = 9010 - trims[1] + shifts.get(1, 0)
+    last = first + (count - 1) * 1150
+    assert first - 6500 >= 1500
+    assert 14320 - trims[1] - last >= 1500
+
+
+@pytest.mark.parametrize("pdk", ADAPTERS)
 @pytest.mark.parametrize(
     "landing,bridge,expected",
     [(0, {}, 3500), (800, {}, 2700), (0, {2: 9500}, 1000), (1800, {2: 9000}, 0)],
@@ -561,3 +591,45 @@ def test_deep_guards_follow_device_banks_and_ignore_routing_canvas(pdk):
     guards[-1]["bounds_nm"][0] += 1000
     metal.clear()
     assert "Incomplete isolated M1 guard ring" in check()
+
+
+def test_inward_supply_pin_and_bar_share_manufacturing_grid():
+    from mg.unified_layout import Array
+
+    array = Array(ADAPTERS["gf180mcuD"], "inward_rail")
+    array.rings = [{"net": "VDD", "bounds_nm": [2510, 32710, 16280, 39130]}]
+    hybrid._draw_supply_pins(
+        array,
+        {"left": {}, "right": {"VDD": 16885}},
+        {("VDD", "right"): [35000]},
+        {"VDD": 40600},
+        set(),
+        vdd="VDD",
+        vss=None,
+        width=21000,
+        height=43000,
+        core_edges=(2000, 17000),
+        local_guards=True,
+        fitted=True,
+    )
+    pin = array.pins["VDD"][2]
+    assert pin.left == 2110 and 16885 <= pin.right <= 16890
+    assert pin.center().x % 5 == 0
+    assert array.terminals[-1][-2] == pin.center().x
+    bar = array.cell.bbox(array.layout.layer(*array.t.metals[3]))
+    assert (bar.left, bar.right) == (pin.left, pin.right)
+
+
+def test_standalone_input_pad_transfers_height_to_width_before_hitting_rail():
+    from mg.hybrid import _perimeter_landing
+
+    rails = (650, 12950)
+    assert _perimeter_landing(650, 1300, 10480, rails) == (650, 1300)
+    assert _perimeter_landing(900, 2200, 10480, ()) == (900, 2200)
+    for y in (10480, 3120):
+        dx, dy = _perimeter_landing(900, 2200, y, rails)
+        assert dx % 10 == dy % 10 == 0
+        assert dx * dy >= 900 * 2200
+        assert all(abs(y - rail) - dy - 400 >= 400 for rail in rails)
+    with pytest.raises(ValueError, match="gate landing"):
+        _perimeter_landing(500, 1000, 11800, rails)

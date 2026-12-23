@@ -181,7 +181,8 @@ def test_live_nominal(cell, pdk):
     assert m["all_pass"] and m["pex_evidence"]["complete"] and m["pdk"] == resolve(pdk).name
     placement = m["placement_order"]
     snapshot = json.loads(Path(r["artifacts"]["layout"]).read_text())
-    assert placement["axis_nm"] == m["width_um"] * 500
+    # The routed cell is centred in its outline on the 10 nm grid.
+    assert abs(placement["axis_nm"] - m["width_um"] * 500) < 10
     if cell == "weighted_sum":
         assert placement["structure"] == "differential_bank"
         assert m["common_centroids"] == 3

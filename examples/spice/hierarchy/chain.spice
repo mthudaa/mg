@@ -1,0 +1,5 @@
+.include stages.spice
+.subckt chain A Y VDD VSS
+Xfirst A link VDD VSS pair
+Xlast link Y VDD VSS pair unit=1.5u
+.ends chain

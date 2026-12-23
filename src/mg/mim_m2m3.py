@@ -375,10 +375,11 @@ def prepare_compat(
     no-capacitor case return ``None`` (extraction and PEX never used the nbase
     patch and must not start to).
     """
-    from mg.magic_compat import prepare_magic_technology, narrow_urpm_cell
+    from mg.magic_compat import prepare_magic_technology, narrow_urpm_cell, short_poly_resistor
 
-    if cfg.pdk.lower() == "sky130a" and not m2m3_only and narrow_urpm_cell(gds_path, cell):
-        return prepare_magic_technology(workdir, cfg, urpm=True)
+    if cfg.pdk.lower() == "sky130a" and not m2m3_only:
+        urpm, short = narrow_urpm_cell(gds_path, cell), short_poly_resistor(gds_path)
+        return prepare_magic_technology(workdir, cfg, urpm=urpm, resistor=short) if urpm or short else None
     stacks = detect_cap_stacks(gds_path, cell, include_pvar=True) if cfg.pdk.lower() == "gf180mcud" else {}
     if stacks.get("pvar"):
         return prepare_magic_technology(workdir, cfg, pvar=True)

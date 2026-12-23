@@ -180,6 +180,6 @@ def test_context_size_and_extracted_pair_survive_search():
                                   dict(nets=["INP", "INN"], r_relative=.03, c_relative=.05)]})
     assert rc_search.compare(base, trial) == ([], .75)
     trial.metrics["size_um"] = [12, 60]
-    assert "aspect ratio" in rc_search.compare(base, trial)[0]
+    assert "aspect ratio" not in rc_search.compare(base, trial)[0]
     trial.metrics.pop("extracted_rc")
     assert "extracted pair R/C mismatch" in rc_search.compare(base, trial)[0]

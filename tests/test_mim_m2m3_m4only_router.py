@@ -102,30 +102,27 @@ def test_corner_fill_keeps_spacing_to_other_nets():
 def _klayout_metal2_rules(tmp_path, rects):
     """Violated Metal2 rules of the foundry deck for a handful of rectangles."""
     import gdstk
-    import os
-    import re
     import subprocess
-    import sys
+    import xml.etree.ElementTree as ET
     from mg import config
-    runner = config.pdk_config().path / "libs.tech/klayout/drc/run_drc.py"
-    info = config.resolve_klayout()
-    if not (runner.is_file() and info.ok):
+    from mg.drc import klayout_deck
+    deck, info = klayout_deck(), config.resolve_klayout()
+    if not (deck and info.ok):
         pytest.skip("foundry deck / KLayout not available")
     lib = gdstk.Library()
     cell = lib.new_cell("t")
     for r in rects:
         cell.add(gdstk.rectangle((r[0], r[1]), (r[2], r[3]), layer=36, datatype=0))
-    d = tmp_path / "deck"
-    d.mkdir(parents=True)
-    lib.write_gds(str(d / "input.gds"))
-    env = dict(os.environ, PATH=os.path.dirname(info.path) + os.pathsep + os.environ["PATH"])
-    p = subprocess.run([sys.executable, str(runner), f"--path={d}/input.gds", "--variant=F", "--topcell=t",
-                        f"--run_dir={d}", "--mp=1", "--thr=1", "--run_mode=flat", "--table=metal2"],
-                       capture_output=True, text=True, env=env, timeout=120)
-    text = p.stdout + p.stderr
-    m = re.search(r"Violated rules are : (.*)", text)
-    assert "run is clean" in text or m, text[-300:]
-    return set() if "run is clean" in text else set(re.findall(r"'([^']+)'", m.group(1)))
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    gds, report = tmp_path / "input.gds", tmp_path / "report.lyrdb"
+    lib.write_gds(str(gds))
+    options = dict(input=gds, report=report, topcell="t", variant="F", run_mode="flat", decks="metal",
+                   threads=1, workers=1)
+    p = subprocess.run([info.path, "-b", "-r", deck, *(a for k, v in options.items() for a in ("-rd", f"{k}={v}"))],
+                       capture_output=True, text=True, timeout=120)
+    assert p.returncode == 0 and report.is_file(), (p.stdout + p.stderr)[-600:]
+    rules = {(item.findtext("category") or "").strip("'\"") for item in ET.parse(report).iter("item")}
+    return {rule for rule in rules if rule.startswith("M2.")}
 
 
 def test_corner_fill_is_clean_in_the_foundry_deck(tmp_path):

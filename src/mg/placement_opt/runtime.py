@@ -245,7 +245,7 @@ def plan_aspect_ok(model, plan, cfg, slack=1.25):
     if y1 - y0 <= 0:
         return False
     ar = (x1 - x0) / (y1 - y0)
-    return cfg.aspect_ratio_min / slack <= ar <= cfg.aspect_ratio_max * slack
+    return (cfg.aspect_ratio_min or 0) / slack <= ar <= (cfg.aspect_ratio_max or float('inf')) * slack
 
 
 def _layout_area(r):

@@ -196,7 +196,6 @@
     "corner_spec_strict": true,
     "monte_carlo": {
       "mismatch_param": "mc_mm_switch",
-      "seed_option": "seed",
       "corner": "tt",
       "evidence": "sky130.lib.spice sets .param mc_mm_switch=0 in each corner section; the device models multiply every mismatch term by MC_MM_SWITCH*AGAUSS(...). A later .param mc_mm_switch=1 enables it for any corner; `set seed`/`set rndseed` do not reproduce a run, `.option seed=N` does (ngspice-47)."
     },

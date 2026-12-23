@@ -192,6 +192,7 @@ def _capacitor_banks(devices, grounds, supplies, unitless):
     # signal plates first, so that rail alone cannot merge the arrays.
     rails = grounds | supplies
     claimed = set()
+
     def priority(item):
         (_, plate, common), branches = item
         # Differential arrays can share all the bit nets. Prefer their
@@ -256,8 +257,7 @@ def candidates(devices, grounds, supplies, unitless):
                 if key:
                     resistors[key, nodes[2]].append(d)
     groups = [
-        dict(item, kind="mos", status="NOT RUN")
-        for item in recognize(devices, sizes, grounds | supplies)
+        dict(item, kind="mos", status="NOT RUN") for item in recognize(devices, sizes, grounds | supplies)
     ]
     for bank in resistors.values():
         if len({tuple(map(str.upper, d["nodes"][:2])) for d in bank}) > 1:
@@ -303,8 +303,9 @@ def plan(spec, sizes, profile, policy):
             from mg.mos_rules import dimension_issue
 
             model = profile.device(devices[names[0]]["model"])
-            issue = dimension_issue("unit W", unit / 1000, model.w_min_um, model.w_max_um,
-                                    profile.manufacturing_grid_um)
+            issue = dimension_issue(
+                "unit W", unit / 1000, model.w_min_um, model.w_max_um, profile.manufacturing_grid_um
+            )
             if issue:
                 raise ValueError(f"No legal shared finger width. {issue[1]}")
             if item["role"] != "explicit" and any(
@@ -357,8 +358,18 @@ def _class_label(index):
     return result
 
 
-def bundle(profile, kind, counts, *, model=None, width_um=None, length_um=None, connection="parallel",
-           rows=None, cols=None):
+def bundle(
+    profile,
+    kind,
+    counts,
+    *,
+    model=None,
+    width_um=None,
+    length_um=None,
+    connection="parallel",
+    rows=None,
+    cols=None,
+):
     """Create an explicit unit-cell reference. Passives default to parallel."""
     from mg.unified_layout import ADAPTERS, SKY, GF
     from math import isfinite

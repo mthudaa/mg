@@ -21,7 +21,7 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
-NET_RULE_KEYS = ("width", "via_cuts", "layers", "priority", "spacing", "waypoints")
+NET_RULE_KEYS = ("width", "via_cuts", "layers", "priority", "spacing", "waypoints", "lock_path")
 #: Sub-keys of the ``nets`` section that are not net names: a net literally
 #: called ``diff_pairs`` or ``shield`` cannot take per-net rules.
 RESERVED_NET_KEYS = ("diff_pairs", "shield")
@@ -137,6 +137,18 @@ def validate_net_rules(raw, routing_layers: Optional[Sequence[str]] = None) -> D
                         )
                 norm.append((float(wp[0]), float(wp[1]), lay))
             n["waypoints"] = norm
+        if "lock_path" in rule:
+            ref = f"{base}.lock_path"
+            if type(rule["lock_path"]) is not bool:
+                raise _err(C, "lock_path must be boolean", ref)
+            if rule["lock_path"]:
+                points = n.get("waypoints", [])
+                if len(points) < 2 or any(p[2] is None for p in points):
+                    raise _err(C, "lock_path requires at least two vertices with explicit layers", ref)
+                for i, (a, b) in enumerate(zip(points, points[1:]), 1):
+                    if sum(x != y for x, y in zip(a, b)) != 1:
+                        raise _err(C, "Change only one coordinate or the layer", f"{base}.waypoints[{i}]")
+                n["lock_path"] = True
         out[net] = n
     return out
 

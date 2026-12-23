@@ -59,7 +59,7 @@ def _number(value, label, *, positive=False):
 @dataclass(eq=True)
 class MacroConfig:
     enabled: bool = True
-    guardring: str = 'dnwell'
+    guardring: str = 'ordinary'
     supplies: dict = field(default_factory=lambda: {'power': 'vdd', 'ground': 'vss'})
     pins: dict = field(default_factory=dict)
     outline: tuple | None = None
@@ -95,7 +95,7 @@ class MacroConfig:
         enabled = value.get('enabled', True)
         if not isinstance(enabled, bool):
             raise MacroConfigError('enabled must be a boolean')
-        mode = value.get('guardring', 'dnwell')
+        mode = value.get('guardring', 'ordinary')
         if mode not in ('ordinary', 'dnwell'):
             raise MacroConfigError('guardring must be ordinary or dnwell')
         supplies = value.get('supplies', {'power': 'vdd', 'ground': 'vss'})
@@ -158,8 +158,8 @@ class MacroConfig:
             raise MacroConfigError('groups must be a list of pin-group objects')
         grouped = set()
         for group in groups:
-            if not isinstance(group, dict) or set(group) - {'pins', 'edge', 'symmetric'}:
-                raise MacroConfigError('each pin group accepts pins, edge and symmetric')
+            if not isinstance(group, dict) or set(group) - {'pins', 'edge', 'symmetric', 'ordered'}:
+                raise MacroConfigError('each pin group accepts pins, edge, symmetric and ordered')
             members = group.get('pins')
             if (
                 not isinstance(members, list)
@@ -172,8 +172,8 @@ class MacroConfig:
             grouped.update(members)
             if group.get('edge') not in _EDGES:
                 raise MacroConfigError('a pin group requires one edge N/E/S/W')
-            if not isinstance(group.get('symmetric', False), bool):
-                raise MacroConfigError('group symmetric must be a boolean')
+            if not all(isinstance(group.get(k, False), bool) for k in ('symmetric', 'ordered')):
+                raise MacroConfigError('group symmetric and ordered must be booleans')
             group.setdefault('symmetric', False)
             orders = []
             for name in members:
@@ -350,14 +350,29 @@ def plan_macro_bounds(ctx, top, pdk, config, router_config=None):
         bb = BoundingBox(xmin, ymin, xmin + width, ymin + height)
     grid = rules.manufacturing_grid()
     if config.outline is None:
-        bb = BoundingBox(
-            math.floor(bb.xmin / grid) * grid,
-            math.floor(bb.ymin / grid) * grid,
-            math.ceil(bb.xmax / grid) * grid,
-            math.ceil(bb.ymax / grid) * grid,
-        )
+        from mg.outline import balanced_bounds
+
+        bb = BoundingBox(*balanced_bounds((bb.xmin, bb.ymin, bb.xmax, bb.ymax), grid))
     ctx.macro_bbox = bb
     return bb
+
+
+def frame_margin(ctx, pdk, config, router_config=None) -> float:
+    """Width in um that the automatic frame adds on each side of the core.
+
+    Asks :func:`plan_macro_bounds` about a square core, so the placer can judge
+    the finished outline before any device has a position. The frame is equally
+    wide around every core; a small one keeps the rings, and the time to draw
+    them, short. The core goes into a copy: ``ctx`` keeps its own placement.
+    """
+    from dataclasses import replace
+    from mg.design_context import BoundingBox
+
+    side = 1.0
+    core = {'core': BoundingBox(0.0, 0.0, side, side)}
+    probe = replace(ctx, component=None, device_bboxes=core, islands={}, guard_rings={})
+    config = replace(MacroConfig.from_dict(config), outline=None)
+    return (plan_macro_bounds(probe, None, pdk, config, router_config).width - side) / 2.0
 
 
 def _snap_pin(ctx, x, y, router_config):
@@ -410,6 +425,201 @@ def _footprints_conflict(rules, a, b):
     )
 
 
+def _paired_pins(ctx, bb, config, assignments, membership, router_config):
+    """Matching edge offsets for the automatic pins of symmetric net pairs.
+
+    Pins on opposite side edges share the height of the pair's own terminals;
+    pins on one horizontal edge sit equally far from the vertical axis. Pins
+    with any requested position keep it, and so does their partner.
+    """
+    from mg.pair_routing import signal_pairs
+
+    if not getattr(router_config, 'balance_pairs', False):
+        return {}
+    offsets = {}
+    for pair in signal_pairs(ctx):
+        if any(
+            n not in assignments
+            or n in membership
+            or set(config.pins.get(n, {})) & {'edge', 'offset', 'rect', 'order'}
+            for n in pair
+        ):
+            continue
+        points = [ctx.net_to_access.get(n, []) for n in pair]
+        if not all(points):
+            continue
+        edges = [assignments[n][3] for n in pair]
+        if set(edges) == {'W', 'E'}:
+            ys = [sum(a.y for a in aps) / len(aps) for aps in points]
+            offsets.update(dict.fromkeys(pair, sum(ys) / 2 - bb.ymin))
+        elif edges[0] == edges[1] and edges[0] in ('N', 'S'):
+            xs = [sum(a.x for a in aps) / len(aps) - bb.xmin for aps in points]
+            half = (xs[1] - xs[0]) / 2
+            offsets.update({pair[0]: bb.width / 2 - half, pair[1]: bb.width / 2 + half})
+    return offsets
+
+
+def _assign_pin(ctx, bb, config, membership, router_config, name):
+    """Requested settings, direction, metal layer and edge of one port."""
+    rules = ctx.rules
+    spec = deepcopy(config.pins.get(name, {}))
+    direction = (
+        'power'
+        if name == config.supplies['power']
+        else 'ground'
+        if name == config.supplies['ground']
+        else spec.get('direction', 'inout')
+    )
+    if name in config.supplies.values() and spec.get('direction', direction) != direction:
+        raise MacroConfigError(f'supply pin {name} has conflicting direction')
+    layer = spec.get(
+        'layer',
+        getattr(router_config, 'supply_rail_layer', 'met5')
+        if direction in ('power', 'ground')
+        else (
+            'met3'
+            if 'met3' in getattr(router_config, 'routing_layers', ['met3'])
+            else getattr(router_config, 'access_layer', 'met3')
+        ),
+    )
+    if layer not in rules.metals:
+        raise MacroConfigError(f'pin {name} requests unavailable layer {layer}')
+    if name in membership:
+        edge = config.groups[membership[name]]['edge']
+    elif 'edge' in spec:
+        edge = spec['edge']
+    elif direction in ('input', 'power', 'ground', 'output'):
+        edge = {'input': 'W', 'output': 'E', 'power': 'N', 'ground': 'S'}[direction]
+    else:
+        aps = ctx.net_to_access.get(name, [])
+        if aps:
+            x = sum(a.x for a in aps) / len(aps)
+            y = sum(a.y for a in aps) / len(aps)
+            edge = min(
+                ('W', 'E', 'S', 'N'),
+                key=lambda e: {
+                    'W': abs(x - bb.xmin),
+                    'E': abs(bb.xmax - x),
+                    'S': abs(y - bb.ymin),
+                    'N': abs(bb.ymax - y),
+                }[e],
+            )
+        else:
+            edge = 'W'
+    return spec, direction, layer, edge
+
+
+def _group_members(ctx, config, group, pitch):
+    """Pin names of a group along its edge.
+
+    That is the listed order. With ``ordered: false`` the pins follow the
+    placed terminals of their nets, so that the routes need not cross. Terminals
+    less than a track apart, as in a common-centroid pair, give no order.
+    """
+    members = group['pins']
+    fixed = any(set(config.pins.get(n, {})) & {'offset', 'rect', 'order'} for n in members)
+    if group.get('ordered', True) or fixed or not all(ctx.net_to_access.get(n) for n in members):
+        return members
+    axis = 'x' if group['edge'] in 'NS' else 'y'
+    at = {n: sum(getattr(a, axis) for a in ctx.net_to_access[n]) / len(ctx.net_to_access[n]) for n in members}
+    placed = sorted(members, key=at.get)
+    if any(at[b] - at[a] < pitch for a, b in zip(placed, placed[1:])):
+        return members
+    return placed
+
+
+def _symmetric_offsets(rules, members, values, assignments, edge, length, pitch, extra_tracks=0):
+    """Complete the offsets of a pin group so that it mirrors about the edge centre."""
+    step = 0
+    for member in members:
+        pspec, _, player, _ = assignments[member]
+        if 'rect' in pspec:
+            r = pspec['rect']
+            size = r[3] - r[1] if edge in ('W', 'E') else r[2] - r[0]
+        else:
+            size = pspec['height'] if edge in ('W', 'E') else pspec['width']
+        # Each landing can extend by one track past the rectangle
+        # on either side. Separate the actual metal of paired pins.
+        step = max(step, size + 2 * pitch + rules.min_spacing(player))
+    step = (math.ceil(step / pitch) + 2 * extra_tracks) * pitch
+    for i in range((len(members) + 1) // 2):
+        j = len(members) - 1 - i
+        a, b = values[i], values[j]
+        if i == j:
+            if a is not None and abs(a - length / 2) > 1e-7:
+                raise MacroConfigError('fixed middle pin contradicts group symmetry')
+            values[i] = length / 2
+        elif a is not None and b is not None:
+            if abs(a + b - length) > 1e-7:
+                raise MacroConfigError('fixed pin offsets contradict group symmetry')
+        elif a is not None:
+            values[j] = length - a
+        elif b is not None:
+            values[i] = length - b
+        else:
+            values[i] = rules.snap(length / 2 + (i - (len(members) - 1) / 2) * step)
+            values[j] = length - values[i]
+    return values
+
+
+def _pin_rectangle(ctx, bb, spec, edge, layer, width, height, offset, pad, fixed, padded, router_config):
+    """Conductor rectangle of a pin at ``offset`` and the routing track it lands on."""
+    rules = ctx.rules
+    if 'rect' in spec:
+        r = spec['rect']
+        rect = [bb.xmin + r[0], bb.ymin + r[1], bb.xmin + r[2], bb.ymin + r[3]]
+        cx, cy = _snap_pin(ctx, (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2, router_config)
+    else:
+        perpendicular = width if edge in ('W', 'E') else height
+        inset = perpendicular + rules.min_spacing(layer) + pad
+        raw = {
+            'W': (bb.xmin + inset, bb.ymin + offset),
+            'E': (bb.xmax - inset, bb.ymin + offset),
+            'S': (bb.xmin + offset, bb.ymin + inset),
+            'N': (bb.xmin + offset, bb.ymax - inset),
+        }[edge]
+        cx, cy = _snap_pin(ctx, *raw, router_config)
+        rx, ry = cx, cy
+        if 'offset' in spec or padded:
+            # Preserve the explicit position while landing the route
+            # on a nearby track inside the physical conductor.
+            if edge in ('W', 'E'):
+                ry = raw[1]
+            else:
+                rx = raw[0]
+        rect = [rx - width / 2, ry - height / 2, rx + width / 2, ry + height / 2]
+        if not fixed:
+            rect = [rules.snap(x) for x in rect]
+            if padded:
+                # keep the conductor centred on the pad-grid position:
+                # an even number of manufacturing-grid units along it
+                mg = rules.manufacturing_grid()
+                along_key = 'height' if edge in ('W', 'E') else 'width'
+                if along_key not in spec:
+                    size = rect[3] - rect[1] if edge in ('W', 'E') else rect[2] - rect[0]
+                    half = math.ceil(size / (2 * mg) - 1e-9) * mg
+                    c = ry if edge in ('W', 'E') else rx
+                    lo, hi = rules.snap(c - half), rules.snap(c + half)
+                    if edge in ('W', 'E'):
+                        rect[1], rect[3] = lo, hi
+                    else:
+                        rect[0], rect[2] = lo, hi
+    return rect, cx, cy
+
+
+def _pad_grid_record(rules, bb, edge, rect, access, pitch, requested):
+    """Requested and snapped pad-grid position, with any distance to the router track."""
+    cx, cy = access
+    snapped = (rect[1] + rect[3]) / 2 - bb.ymin if edge in ('W', 'E') else (rect[0] + rect[2]) / 2 - bb.xmin
+    shift = abs(((cy if edge in ('W', 'E') else cx) - (bb.ymin if edge in ('W', 'E') else bb.xmin)) - snapped)
+    record = {'requested': requested, 'snapped': rules.snap(snapped)}
+    if shift > pitch / 2 + 1e-9:
+        # router snap would leave the pad grid by more than half a
+        # router pitch: the conductor stays on the pad grid.
+        record['router_conflict'] = shift
+    return record
+
+
 def plan_pins(ctx, config, router_config=None):
     """Resolve deterministic physical pin rectangles in the placed frame."""
     from mg.design_context import BoundingBox
@@ -423,58 +633,16 @@ def plan_pins(ctx, config, router_config=None):
     if unknown:
         raise MacroConfigError(f'unknown macro pin overrides: {sorted(unknown)}')
     assignments = {}
-    membership = {name: index for index, group in enumerate(config.groups) for name in group['pins']}
-    for name in ctx.top_ports:
-        spec = deepcopy(config.pins.get(name, {}))
-        direction = (
-            'power'
-            if name == config.supplies['power']
-            else 'ground'
-            if name == config.supplies['ground']
-            else spec.get('direction', 'inout')
-        )
-        if name in config.supplies.values() and spec.get('direction', direction) != direction:
-            raise MacroConfigError(f'supply pin {name} has conflicting direction')
-        layer = spec.get(
-            'layer',
-            getattr(router_config, 'supply_rail_layer', 'met5')
-            if direction in ('power', 'ground')
-            else (
-                'met3'
-                if 'met3' in getattr(router_config, 'routing_layers', ['met3'])
-                else getattr(router_config, 'access_layer', 'met3')
-            ),
-        )
-        if layer not in rules.metals:
-            raise MacroConfigError(f'pin {name} requests unavailable layer {layer}')
-        if name in membership:
-            edge = config.groups[membership[name]]['edge']
-        elif 'edge' in spec:
-            edge = spec['edge']
-        elif direction in ('input', 'power', 'ground', 'output'):
-            edge = {'input': 'W', 'output': 'E', 'power': 'N', 'ground': 'S'}[direction]
-        else:
-            aps = ctx.net_to_access.get(name, [])
-            if aps:
-                x = sum(a.x for a in aps) / len(aps)
-                y = sum(a.y for a in aps) / len(aps)
-                edge = min(
-                    ('W', 'E', 'S', 'N'),
-                    key=lambda e: {
-                        'W': abs(x - bb.xmin),
-                        'E': abs(bb.xmax - x),
-                        'S': abs(y - bb.ymin),
-                        'N': abs(bb.ymax - y),
-                    }[e],
-                )
-            else:
-                edge = 'W'
-        assignments[name] = (spec, direction, layer, edge)
-    # Reserve every explicit constraint first. Automatic pins then search free
-    # routing tracks instead of failing on the first uniformly spaced slot.
     from mg.router import grid_params
 
     _, pitch = grid_params(ctx, router_config)
+    groups = [_group_members(ctx, config, group, pitch) for group in config.groups]
+    membership = {name: index for index, members in enumerate(groups) for name in members}
+    for name in ctx.top_ports:
+        assignments[name] = _assign_pin(ctx, bb, config, membership, router_config, name)
+    paired = _paired_pins(ctx, bb, config, assignments, membership, router_config)
+    # Reserve every explicit constraint first. Automatic pins then search free
+    # routing tracks instead of failing on the first uniformly spaced slot.
     pin_grid = config.pin_grid
     pad_requested = {}
     if pin_grid is not None:
@@ -503,7 +671,7 @@ def plan_pins(ctx, config, router_config=None):
         for name in names:
             if name in included:
                 continue
-            members = config.groups[membership[name]]['pins'] if name in membership else [name]
+            members = groups[membership[name]] if name in membership else [name]
             ordered.extend(members)
             included.update(members)
         names = ordered
@@ -511,7 +679,7 @@ def plan_pins(ctx, config, router_config=None):
         for gi, group in enumerate(config.groups):
             if group['edge'] != edge:
                 continue
-            members = group['pins']
+            members = groups[gi]
             # Sufficient conductor extent for any nearest routing track landing.
             # Explicit dimensions remain constraints and can fail if too small.
             for member in members:
@@ -534,35 +702,8 @@ def plan_pins(ctx, config, router_config=None):
 
             values = [fixed_offset(member) for member in members]
             if group['symmetric']:
-                step = 0
-                for member in members:
-                    pspec, _, player, _ = assignments[member]
-                    if 'rect' in pspec:
-                        r = pspec['rect']
-                        size = r[3] - r[1] if edge in ('W', 'E') else r[2] - r[0]
-                    else:
-                        size = pspec['height'] if edge in ('W', 'E') else pspec['width']
-                    # Each landing can extend by one track past the rectangle
-                    # on either side. Separate the actual metal of paired pins.
-                    step = max(step, size + 2 * pitch + rules.min_spacing(player))
-                step = math.ceil(step / pitch) * pitch
-                for i in range((len(members) + 1) // 2):
-                    j = len(members) - 1 - i
-                    a, b = values[i], values[j]
-                    if i == j:
-                        if a is not None and abs(a - length / 2) > 1e-7:
-                            raise MacroConfigError('fixed middle pin contradicts group symmetry')
-                        values[i] = length / 2
-                    elif a is not None and b is not None:
-                        if abs(a + b - length) > 1e-7:
-                            raise MacroConfigError('fixed pin offsets contradict group symmetry')
-                    elif a is not None:
-                        values[j] = length - a
-                    elif b is not None:
-                        values[i] = length - b
-                    else:
-                        values[i] = rules.snap(length / 2 + (i - (len(members) - 1) / 2) * step)
-                        values[j] = length - values[i]
+                tracks = getattr(router_config, "pair_pin_tracks", 0) if len(members) == 2 else 0
+                values = _symmetric_offsets(rules, members, values, assignments, edge, length, pitch, tracks)
             else:
                 values = [
                     v if v is not None else rules.snap(length * (names.index(member) + 1) / (len(names) + 1))
@@ -607,6 +748,8 @@ def plan_pins(ctx, config, router_config=None):
         key=lambda task: (
             not any(k in assignments[task[2]][0] for k in ('rect', 'offset')),
             assignments[task[2]][1] not in ('power', 'ground'),
+            # the two pins of a symmetric pair pick their common position first
+            list(paired).index(task[2]) if task[2] in paired else len(paired),
         )
     )
     pins = []
@@ -630,7 +773,7 @@ def plan_pins(ctx, config, router_config=None):
         height = spec.get('height', default_height)
         fixed = 'rect' in spec or 'offset' in spec
         length = bb.height if edge in ('W', 'E') else bb.width
-        desired = spec.get('offset', length * (idx + 1) / (count + 1))
+        desired = spec.get('offset', paired.get(name, length * (idx + 1) / (count + 1)))
         padded = pad_snapped(name)
         if padded:
             if 'offset' in spec:
@@ -657,45 +800,9 @@ def plan_pins(ctx, config, router_config=None):
         chosen = None
         failure = f'pin {name} has no free slot satisfying bounds and spacing'
         for offset in offsets:
-            if 'rect' in spec:
-                r = spec['rect']
-                rect = [bb.xmin + r[0], bb.ymin + r[1], bb.xmin + r[2], bb.ymin + r[3]]
-                cx, cy = _snap_pin(ctx, (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2, router_config)
-            else:
-                perpendicular = width if edge in ('W', 'E') else height
-                inset = perpendicular + rules.min_spacing(layer) + pad
-                raw = {
-                    'W': (bb.xmin + inset, bb.ymin + offset),
-                    'E': (bb.xmax - inset, bb.ymin + offset),
-                    'S': (bb.xmin + offset, bb.ymin + inset),
-                    'N': (bb.xmin + offset, bb.ymax - inset),
-                }[edge]
-                cx, cy = _snap_pin(ctx, *raw, router_config)
-                rx, ry = cx, cy
-                if 'offset' in spec or padded:
-                    # Preserve the explicit position while landing the route
-                    # on a nearby track inside the physical conductor.
-                    if edge in ('W', 'E'):
-                        ry = raw[1]
-                    else:
-                        rx = raw[0]
-                rect = [rx - width / 2, ry - height / 2, rx + width / 2, ry + height / 2]
-                if not fixed:
-                    rect = [rules.snap(x) for x in rect]
-                    if padded:
-                        # keep the conductor centred on the pad-grid position:
-                        # an even number of manufacturing-grid units along it
-                        mg = rules.manufacturing_grid()
-                        along_key = 'height' if edge in ('W', 'E') else 'width'
-                        if along_key not in spec:
-                            size = rect[3] - rect[1] if edge in ('W', 'E') else rect[2] - rect[0]
-                            half = math.ceil(size / (2 * mg) - 1e-9) * mg
-                            c = ry if edge in ('W', 'E') else rx
-                            lo, hi = rules.snap(c - half), rules.snap(c + half)
-                            if edge in ('W', 'E'):
-                                rect[1], rect[3] = lo, hi
-                            else:
-                                rect[0], rect[2] = lo, hi
+            rect, cx, cy = _pin_rectangle(
+                ctx, bb, spec, edge, layer, width, height, offset, pad, fixed, padded, router_config
+            )
             rb = BoundingBox(*rect)
             if not bb.contains_box(rb):
                 failure = f'pin {name} rectangle outside macro bounds/outline'
@@ -747,20 +854,9 @@ def plan_pins(ctx, config, router_config=None):
             if name in membership:
                 chosen['group'] = membership[name]
             if padded:
-                snapped = (
-                    (rect[1] + rect[3]) / 2 - bb.ymin
-                    if edge in ('W', 'E')
-                    else (rect[0] + rect[2]) / 2 - bb.xmin
+                chosen['pin_grid'] = _pad_grid_record(
+                    rules, bb, edge, rect, (cx, cy), pitch, pad_requested.get(name)
                 )
-                shift = abs(
-                    ((cy if edge in ('W', 'E') else cx) - (bb.ymin if edge in ('W', 'E') else bb.xmin))
-                    - snapped
-                )
-                chosen['pin_grid'] = {'requested': pad_requested.get(name), 'snapped': rules.snap(snapped)}
-                if shift > pitch / 2 + 1e-9:
-                    # router snap would leave the pad grid by more than half a
-                    # router pitch: the conductor stays on the pad grid.
-                    chosen['pin_grid']['router_conflict'] = shift
             break
         if chosen is None:
             raise MacroConfigError(failure)
@@ -769,18 +865,46 @@ def plan_pins(ctx, config, router_config=None):
     return sorted(pins, key=lambda p: ctx.top_ports.index(p['name']))
 
 
-def add_macro_pins(ctx, top, pdk, config, router_config=None):
-    """Draw conductors and register actual router terminals before routing."""
+def _pin_stack(pdk, access_layer, layer):
+    """Vias between a pin and the access layer; None for a pin on that layer."""
     from glayout import via_stack
-    from mg.design_context import BoundingBox, Net, Obstacle, PinAccessPoint
 
-    config = MacroConfig.from_dict(config)
-    rules = ctx.rules
-    pins = plan_pins(ctx, config, router_config)
-    access_layer = getattr(router_config, 'access_layer', 'met3')
+    if layer == access_layer:
+        return None
+    if hasattr(pdk, "via_component"):
+        return pdk.via_component(access_layer, layer)
+    return via_stack(pdk, access_layer, layer, centered=True)
+
+
+def _pin_obstacles(ctx, pdk, pin, router_config):
+    """All metal of a planned pin as obstacles of its net: conductor, landing and vias."""
+    from mg.design_context import BoundingBox, Obstacle
+    from mg.macro_guardring import metal_boxes
     from mg.router import grid_params
 
+    rules, layer, rect, (cx, cy) = ctx.rules, pin['layer'], pin['rect'], pin['access']
     _, pitch = grid_params(ctx, router_config)
+    landing = _pin_landing(rules, layer, rect, cx, cy, pitch, ctx.macro_bbox)
+    metal = [('macro_pin', layer, BoundingBox(*rect)), ('macro_pin_landing', layer, landing)]
+    stack = _pin_stack(pdk, getattr(router_config, 'access_layer', 'met3'), layer)
+    if stack is not None:
+        # The actual stack can have asymmetric pads; register each metal's
+        # polygon boxes rather than guess a single equivalent square.
+        metal += [('macro_pin_via', name, box) for name, box in metal_boxes(rules, stack, cx, cy)]
+    return [
+        Obstacle(layer=name, bbox=box, owner='PIN_' + pin['name'], kind=kind, net=pin['name'])
+        for kind, name, box in metal
+    ]
+
+
+def add_macro_pins(ctx, top, pdk, config, router_config=None, pins=None):
+    """Draw conductors and register actual router terminals before routing."""
+    from mg.design_context import Net, PinAccessPoint
+
+    rules = ctx.rules
+    if pins is None:
+        pins = plan_pins(ctx, config, router_config)
+    access_layer = getattr(router_config, 'access_layer', 'met3')
     for pin in pins:
         name, layer, rect = pin['name'], pin['layer'], pin['rect']
         x0, y0, x1, y1 = rect
@@ -792,13 +916,11 @@ def add_macro_pins(ctx, top, pdk, config, router_config=None):
         top.add_polygon(points, layer=metal)
         top.add_polygon(points, layer=tuple(pin['pin_layer']))
         owner = 'PIN_' + name
-        ctx.add_obstacle(
-            Obstacle(layer=layer, bbox=BoundingBox(*rect), owner=owner, kind='macro_pin', net=name)
-        )
         cx, cy = pin['access']
         # Filled BEFORE routing; this pad is owned by this net and takes part
         # in routing clearance.
-        landing = _pin_landing(rules, layer, rect, cx, cy, pitch, ctx.macro_bbox)
+        obstacles = _pin_obstacles(ctx, pdk, pin, router_config)
+        landing = obstacles[1].bbox
         top.add_polygon(
             [
                 (landing.xmin, landing.ymin),
@@ -808,30 +930,11 @@ def add_macro_pins(ctx, top, pdk, config, router_config=None):
             ],
             layer=metal,
         )
-        ctx.add_obstacle(Obstacle(layer=layer, bbox=landing, owner=owner, kind='macro_pin_landing', net=name))
-        if layer != access_layer:
-            stack = top.add_ref(
-                pdk.via_component(access_layer, layer)
-                if hasattr(pdk, "via_component")
-                else via_stack(pdk, access_layer, layer, centered=True)
-            )
-            stack.move((cx, cy))
-            # The actual stack can have asymmetric pads; register each metal's
-            # polygon boxes rather than guess a single equivalent square.
-            for gds_layer, polygons in stack.get_polygons(by_spec=True).items():
-                lname = rules.name_of_gds(*gds_layer)
-                if lname not in rules.metals:
-                    continue
-                for polygon in polygons:
-                    rb = BoundingBox(
-                        min(p[0] for p in polygon),
-                        min(p[1] for p in polygon),
-                        max(p[0] for p in polygon),
-                        max(p[1] for p in polygon),
-                    )
-                    ctx.add_obstacle(
-                        Obstacle(layer=lname, bbox=rb, owner=owner, kind='macro_pin_via', net=name)
-                    )
+        stack = _pin_stack(pdk, access_layer, layer)
+        if stack is not None:
+            top.add_ref(stack).move((cx, cy))
+        for obstacle in obstacles:
+            ctx.add_obstacle(obstacle)
         terminal = (owner, 'pin')
         net = ctx.nets.setdefault(name, Net(name))
         if terminal not in net.terminals:
@@ -862,8 +965,12 @@ def prepare_macro(ctx, top, pdk, config, router_config=None):
         return None
     if getattr(ctx, 'macro_bbox', None) is None:
         plan_macro_bounds(ctx, top, pdk, config, router_config)
-    rings = add_macro_guardrings(ctx, top, pdk, config, router_config)
-    pins = add_macro_pins(ctx, top, pdk, config, router_config)
+    # A ring contact can step aside, a pin cannot: plan the pins before the
+    # rings, and draw them after. The router ties its choices in drawing order.
+    pins = plan_pins(ctx, config, router_config)
+    reserved = [o for pin in pins for o in _pin_obstacles(ctx, pdk, pin, router_config)]
+    rings = add_macro_guardrings(ctx, top, pdk, config, router_config, reserved)
+    pins = add_macro_pins(ctx, top, pdk, config, router_config, pins)
     bb = ctx.macro_bbox
     result = {
         'schema': 'mg.macro-interface/1',

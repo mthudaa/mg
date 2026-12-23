@@ -43,12 +43,6 @@ _DIRS = {"N": 90.0, "E": 0.0, "S": 270.0, "W": 180.0}
 _CACHE: Dict[Tuple[str, str], object] = {}
 
 
-def _cache_dir() -> Path:
-    d = Path(os.environ.get("MG_CACHE", Path.home() / ".cache" / "mg")) / "fixed"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
-
-
 def _raw_device(profile, model: str) -> dict:
     """The profile's raw entry for ``model`` (carries the fixed-cell fields)."""
     spec = profile.device(model)

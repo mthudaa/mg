@@ -554,7 +554,7 @@ class PDKProfile:
         sim_kinds = {"nmos": "mos", "pmos": "mos"}
         wanted = {sim_kinds.get(k, k) for k in kinds} | {"mos"}
         out: List[str] = []
-        for kind in ("mos", "bjt", "res", "cap"):
+        for kind in ("mos", "bjt", "res", "cap", "diode"):
             if kind not in wanted or kind not in secs:
                 continue
             spec = secs[kind]

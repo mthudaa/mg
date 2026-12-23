@@ -37,7 +37,7 @@ def test_points():
 
 def test_matching_pin_edges():
     cfg = differential_pins(["VDD", "VSS", "INP", "INN"])
-    assert cfg["groups"] == [{"edge": "N", "pins": ["INN", "INP"], "symmetric": True}]
+    assert cfg["groups"] == [{"edge": "N", "pins": ["INN", "INP"], "symmetric": True, "ordered": False}]
     assert differential_pins(["VDD","VSS","INP","INN","OUTP","OUTN"]) is None
     assert differential_pins(["in","out","vdd","vss"]) is None
 

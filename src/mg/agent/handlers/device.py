@@ -54,7 +54,7 @@ def generate(args, ctx):
         return r.set("FAIL", "Device generation failed").issue(
             "DEVICE_EXPORT",
             str(exc),
-            hint="Check source/magic.log, PDK installation and supported dimensions",
+            hint="Check the selected PDK and supported dimensions. For Magic PCells see source/magic.log",
         )
     checks = dict(
         pins=coverage,
@@ -128,6 +128,7 @@ def generate(args, ctx):
     )
     doc = dict(
         schema="mg.device/1",
+        generator=("gLayout" if spec["kind"] in ("nmos_lv", "pmos_lv") else "PDK" if native else "planar"),
         spec=spec,
         pdk=profile.name,
         pdk_version=build["version"],
@@ -144,6 +145,7 @@ def generate(args, ctx):
     r.artifacts.update({k: runio.rel(p) for k, p in files.items()})
     r.metrics.update(
         spec,
+        generator=doc["generator"],
         pdk_version=build["version"],
         bounds_um=interface["bounds"],
         pins=[pin["name"] for pin in interface["pins"]],
@@ -350,6 +352,12 @@ def _matrix(args, ctx, *, rf=False, library=False):
             return r.set("FAIL", "Invalid planar library").issue(
                 "DEVICE_LIBRARY", str(exc), hint="Inspect device manifests and per-kind SPICE files"
             )
+        if library:
+            catalog = ctx.run_dir / "components.json"
+            catalog.write_text(
+                json.dumps({f"mg_{kind}": f"{kind}/device.json" for kind in kinds}, indent=2) + "\n"
+            )
+            r.artifacts["components"] = runio.rel(catalog)
         r.artifacts["spice"] = runio.rel(include)
         r.metrics["spice_sha256"] = digest(include)
         if library:

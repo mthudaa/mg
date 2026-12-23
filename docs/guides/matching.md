@@ -50,6 +50,65 @@ A netlist with no differential or cross-coupled pair (an inverter, a ring
 oscillator, a mirror-only reference) has no axis, and is placed exactly as
 before.
 
+#### When the outline is too tall
+
+A row per pair and per shared device can make a tall, narrow layout. The rows
+above are therefore the first candidate, `one-axis`, and `mg.row_packing` adds
+wider ones by merging rows of one device type:
+
+* two pairs stand side by side. Each keeps its spacing and its own axis, so
+  the circuit no longer has one common axis;
+* a shared or unpaired device moves to the flank of a pair.
+
+The rules above are not negotiable: no candidate separates a matched pair,
+nests one pair in another, turns a matched device, puts NMOS above PMOS or
+reduces a well spacing. Every candidate gets a score, lower is better:
+
+| Term | Value | Weight | Why this weight |
+|---|---|---|---|
+| `wirelength` | weighted HPWL / that of `one-axis` | `w_row_wirelength` 1.0 | The quantity the placer always minimized. It sets the unit. |
+| `area` | outline area / that of `one-axis` | `w_row_area` 0.5 | Wire adds parasitics to every net, empty area does not: 2% area is worth 1% wire. |
+| `aspect` | \|ln(ratio / nearest limit)\| outside `row_aspect`, else 0 | `w_row_aspect` 2.0 | The default contribution is zero. Setting a range enables this preference. |
+| `axis` | mean distance of the shared devices from the axis of their pairs / half the core width | `w_row_axis` 0.25 | A tail source at the edge costs as much as 25% more wire, so a small area gain alone does not move it. |
+
+The outline is the finished one, macro frame included (22.2 um on each side for
+the default GF180 frame, more with a wide supply ring). Without a frame it is the
+core: the two supply rails outside it are not counted, as in `size_um`.
+
+By default, width divided by height has no effect on the score. The
+`one-axis` plan stays unless another candidate scores at least
+`row_packing_margin` (10%) lower. Set `row_aspect` explicitly to give
+a preferred range and waive the margin outside that range. At most
+`row_max_candidates` (24) are tried, best first, without random numbers.
+
+Merged rows are a proposal. The run is repeated with `one-axis` when they do not
+route, do not fit the frame and its pins, or fail DRC, LVS, the connectivity
+check, the macro checks or the pair balance of the `professional` profile.
+`metrics.row_packing` then names the `withdrawn` candidate and the reason. If
+the layout had reached sign-off, `rejected_rows/` keeps its GDS, DRC reports and
+`verification.json`.
+
+Some runs use `one-axis` from the start:
+
+* placement hints, `layout optimize` and the unified deep n-well;
+* a macro `outline`, a pin with an `offset`, or `fixed_geometry`, because the
+  caller counts on an outline that wider rows may not fit.
+
+`layout edit` stores the rows it was made on, and a replay builds the same ones
+whatever the frame is. MG does not replace them: if they fail, the run fails.
+
+`layout plan` and `layout edit` assume the frame that `layout generate` uses by
+default. They do not know the profile, so preview a SKY130A `professional` run
+with `--macro-config '{"guardring":"ordinary"}'`.
+
+Pairs side by side no longer share an axis with the rest of the circuit. Compare
+the offset of the extracted netlist with that of `row_packing: false` when it
+matters (see [Measuring offset](#measuring-offset)).
+
+Not every outline can be brought inside the target. One row of mirrors has
+nothing to merge, and an inverter or a single long resistor has one device per
+row.
+
 ### 3. A matched pair shares one isolation island
 
 In the default macro mode every NMOS is isolated by a deep n-well. Built one
@@ -148,13 +207,18 @@ scripts/mg layout generate --design ota1 --placement '{"matched_dummies": false}
 | Option | Default | Effect |
 |---|---|---|
 | `symmetric_floorplan` | `true` | Lay out about an axis when the netlist has a symmetric pair. `false` gives the row floorplan. |
+| `row_packing` | `true` | Merge rows when the outline is too tall. `false` always gives a row per pair and per group of shared devices. |
+| `row_aspect` | `null` | Optional width/height preference for scoring. |
+| `row_packing_margin` | `0.1` | How much lower another score must be to replace rows that are already inside `row_aspect`. |
+| `row_max_candidates` | `24` | Candidates tried, the first included. `w_row_*` set the weights above. |
 | `shared_islands` | `true` | One isolation island per matching-critical NMOS pair. Needs `symmetric_floorplan`. |
 | `matched_arrays` | `true` | Draw a multi-finger two-device matched group as one unit array. |
 | `max_array_units` | `48` | Longest row that is drawn; a longer group stays two devices. |
 | `matched_dummies` | `true` | Dummy gates on matched MOS devices and arrays, filtered and counted by LVS. Costs 12–21% area on most designs. |
 
-With all of `symmetric_floorplan`, `matched_arrays` and `matched_dummies`
-set to `false` the layout is byte-for-byte what the placer produced before
+With `row_packing` set to `false` the layout is what the placer produced
+before rows were scored. With all of `symmetric_floorplan`, `matched_arrays`
+and `matched_dummies` set to `false` it is byte-for-byte what the placer produced before
 any of this existed.
 
 ## What is reported
@@ -164,9 +228,11 @@ not what was planned:
 
 | Metric | Meaning |
 |---|---|
-| `floorplan`, `floorplan_bands` | `symmetric` or `rows`, and the bands top to bottom |
+| `floorplan`, `floorplan_bands` | `symmetric` or `rows`, and the bands top to bottom; `\|\|` separates pairs with their own axes |
+| `row_packing` | every candidate with its size, terms and score, the one selected and the reason |
+| `symmetry_local_axes` | the axis of each pair and shared device, when they differ |
 | `symmetry_plan` | pairs, axis devices, net images and any notes |
-| `symmetry_axis_offset_max_um` | worst distance of a pair's midpoint from the axis |
+| `symmetry_axis_offset_max_um` | worst distance of a pair's midpoint from its axis |
 | `symmetry_dy_max_um` | worst vertical misalignment inside a pair |
 | `symmetry_pair_gap_um` | edge-to-edge gap of every pair |
 | `matched_pair_gap_max_um` | the largest such gap among matching-critical pairs |

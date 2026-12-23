@@ -67,10 +67,6 @@ def compare(base, trial):
     for key in ("requested", "effective", "contains_dnwell"):
         if a.get("isolation", {}).get(key) != b.get("isolation", {}).get(key):
             reasons.append(key)
-    if b["pdk"].startswith("ihp-"):
-        width, height = b.get("size_um") or (b.get("width_um"), b.get("height_um"))
-        if not width or not height or not 0.5 <= width / height <= 2.0:
-            reasons.append("aspect ratio")
     if b["area_um2"] > a["area_um2"]:
         reasons.append("area")
 

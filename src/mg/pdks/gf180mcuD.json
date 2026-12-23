@@ -102,6 +102,7 @@
       "mos": {"pattern": "{corner}", "corners": ["typical", "ff", "ss", "fs", "sf", "statistical"]},
       "bjt": {"pattern": "bjt_{corner}", "corners": ["typical", "ff", "ss"]},
       "res": {"pattern": "res_{corner}", "corners": ["typical", "ff", "ss"]},
+      "diode": {"pattern": "diode_{corner}", "corners": ["typical", "ff", "ss"], "models": ["diode_nd2ps_03v3", "diode_pd2nw_03v3"]},
       "cap": {"pattern": "mimcap_{corner}", "corners": ["typical", "ff", "ss"]}
     },
     "fallback_corner": "typical",

@@ -567,16 +567,6 @@ def check_channels(grid, instances, *, clearance_um=None, free_um=None, predicat
     )
 
 
-def _nearest_strap(grid, net, rects):
-    best = None
-    for name, strap in grid.straps(_A['strap_layer'], net):
-        for rect in rects:
-            gap = max(strap[1] - rect[3], rect[1] - strap[3], 0.0)
-            if best is None or gap < best[0] - _EPS:
-                best = (gap, strap)
-    return best
-
-
 def overlap_area(a, b):
     dx, dy = overlap(a, b)
     return dx * dy

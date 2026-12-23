@@ -23,7 +23,10 @@ def dimension_issue(label, um, minimum, maximum, grid):
     # Magic centers a channel on a grid intersection. Each half must
     # contain an integral number of grid steps or Magic enlarges the gate.
     if round(um / grid) % 2:
-        return "PCELL_GRID", f"{label}={um:g}um requires a multiple of {2*grid:g}um for the centered MOS PCell"
+        return (
+            "PCELL_GRID",
+            f"{label}={um:g}um requires a multiple of {2 * grid:g}um for the centered MOS PCell",
+        )
     return None
 
 

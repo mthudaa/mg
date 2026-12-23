@@ -65,10 +65,30 @@ def init(args, ctx) -> Result:
     from mg.agent.handlers import resolve_router_config
 
     routing = resolve_router_config(args)
+    snapshots = {}
+    imported = None
+    if any(k in args for k in ("top", "model_map", "spice_units", "components")):
+        from mg.agent.handlers.netlist import lower
+
+        if not args.get("netlist") or not args.get("top"):
+            return r.set("FAIL", "Hierarchy import requires --netlist and --top (use auto for one root)")
+        imported = lower(args, ctx, "design.init", snapshots=snapshots)
+        if imported.status != "PASS":
+            return imported
     ws.mkdir(parents=True, exist_ok=True)
     (ws / 'design.json').write_text(json.dumps({'router': routing}, indent=2) + '\n')
     prof = pdk_profile.resolve(args.get("pdk"))
-    if args.get("netlist"):
+    if imported is not None:
+        # Preserve the exact bytes that were validated, including nested includes.
+        # The workspace consumes a fixed, portable, flattened copy.
+        for relative, data in snapshots.items():
+            target = ws / "sources" / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        shutil.copyfile(imported.artifacts["flat_netlist"], ws / "generated_netlist.spice")
+        r.metrics["elaboration"] = imported.metrics["elaboration"]
+        r.issues.extend(imported.issues)
+    elif args.get("netlist"):
         src = Path(args["netlist"])
         if not src.is_file():
             raise FileNotFoundError(f"netlist {args['netlist']!r} not found")
@@ -86,11 +106,27 @@ def init(args, ctx) -> Result:
         "experiment": runio.rel(ws / "experiment.json"),
         "config": runio.rel(ws / "design.json"),
     }
+    if imported is not None:
+        r.artifacts["sources"] = runio.rel(ws / "sources")
+        r.artifacts["netlist"] = runio.rel(ws / "generated_netlist.spice")
+        for key in ("hierarchy", "instances", "source_manifest"):
+            source = Path(imported.artifacts[key])
+            r.artifacts[key] = runio.rel(shutil.copyfile(source, ws / source.name))
     r.next = [
         f"mg netlist check --design {name}",
         f"mg measure vref --design {name}",
         f"mg layout generate --design {name}",
     ]
+    if imported is not None:
+        import shlex
+
+        options = f"--design {name} --pdk {prof.name}"
+        if "components" in args:
+            library = args["components"]
+            if not isinstance(library, str):
+                library = json.dumps(library)
+            options += " --components " + shlex.quote(library)
+        r.next = [f"mg netlist check {options}", f"mg layout generate {options}"]
     if not args.get("netlist"):
         r.next.insert(0, f"write {runio.rel(ws / 'generated_netlist.spice')}")
     return r

@@ -36,8 +36,8 @@ def _ihp_optimize(args, ctx):
         device_clustering=True,
         cluster_mode="soft",
         rotate_resistors=True,
-        aspect_ratio_min=0.5,
-        aspect_ratio_max=2.0,
+        aspect_ratio_min=None,
+        aspect_ratio_max=None,
         quality_weight=0,
         recipe="none",
     )
@@ -49,9 +49,22 @@ def _ihp_optimize(args, ctx):
         and v != defaults.get(k)
         and not (k in ("router", "config") and v == {})
     ]
+    area = args.get("objective") == "area"
+    if area:
+        extra.remove("objective")
     if extra:
-        raise ValueError("IHP native RC search cannot apply: " + ", ".join(sorted(extra)))
+        raise ValueError("Native layout search cannot apply: " + ", ".join(sorted(extra)))
     options = {k: args[k] for k in keys if k in args}
+    if area:
+        from mg.agent.handlers import area_search
+
+        result = area_search.run(options, ctx, max_trials=min(2, args.get("max_candidates", 2)))
+        result.tool = "layout.optimize"
+        result.metrics.update(objective="area", search_space="rigid passive rotations", electrical_specs="NOT RUN")
+        if "area_search" in result.artifacts:
+            result.artifacts["report_json"] = result.artifacts["area_search"]
+            result.metrics["area_um2"] = result.metrics["area_search"]["area_um2"]
+        return result
     options.update(
         layout_profile="professional", pex_mode=3, rc_candidates=min(4, 1 + args.get("max_candidates", 3))
     )
@@ -192,7 +205,7 @@ def run(args, ctx):
         r.metrics['aspect_ratio_range'] = [cfg.aspect_ratio_min, cfg.aspect_ratio_max]
         base_ar = (report.get('baseline') or {}).get('aspect_ratio')
         r.metrics['baseline_aspect_ratio'] = base_ar
-        if base_ar is not None and not cfg.aspect_ratio_min <= base_ar <= cfg.aspect_ratio_max:
+        if base_ar is not None and not (cfg.aspect_ratio_min or 0) <= base_ar <= (cfg.aspect_ratio_max or float('inf')):
             r.issue(
                 'ASPECT_BASELINE_OUT_OF_RANGE',
                 f'baseline floorplan width/height {base_ar:.2f} is outside '

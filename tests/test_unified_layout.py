@@ -223,3 +223,26 @@ def test_large_net_and_fanout_counts_are_advisory(pdk):
         assert spec["metrics"]["mos"] == n
         assert spec["metrics"]["nets"] == n + 2
         assert spec["metrics"]["max_signal_net_degree"] == n
+
+
+@pytest.mark.parametrize("pdk", sorted(ADAPTERS))
+def test_audit_checks_physical_glayout_dimensions_and_process(tmp_path, pdk):
+    from mg.device_generator import mos_channel
+
+    folder = tmp_path / "mos_pcells" / "0"
+    _, ch = mos_channel(resolve(pdk), ADAPTERS[pdk], "nmos", 1000, 500, folder)
+    ch["source"] = "mos_pcells/0/primitive.gds"
+    generator = dict(mos="mg.glayout_devices.mos", provider="gLayout", channels=[ch])
+    unit = dict(kind="nmos", channel_nm=[500, 1000])
+    snapshot = dict(pdk=pdk, devices={"XM1": unit})
+    check = portable["audit_channels"]
+    check(snapshot, generator, tmp_path)
+    mapped = ch["mapped_pdk"]
+    ch["mapped_pdk"] = "other_process"
+    with pytest.raises(ValueError, match="Wrong process"):
+        check(snapshot, generator, tmp_path)
+    ch["mapped_pdk"] = mapped
+    # Matching metadata alone must not hide a different mask width.
+    ch["width_nm"] = unit["channel_nm"][1] = 900
+    with pytest.raises(ValueError, match="Wrong dimensions"):
+        check(snapshot, generator, tmp_path)

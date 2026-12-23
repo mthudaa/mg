@@ -1,0 +1,11 @@
+.subckt load p g
+Xc p g g mg_mom_cap
+.ends
+.subckt split sig high low g
+Xb sig g high low g mg_balun
+Xp high g load
+Xn low g load
+.ends split
+.subckt receiver A OP ON VSS
+Xrx A OP ON VSS split
+.ends receiver

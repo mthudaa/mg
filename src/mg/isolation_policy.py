@@ -48,7 +48,7 @@ def resolve_isolation(isolation=None, macro_config=None, placement_config=None):
     mode = (
         'unified_dnwell'
         if isolation == 'unified_dnwell'
-        else next(iter(choices), 'dnwell' if macro.enabled else 'auto')
+        else next(iter(choices), 'auto')
     )
     raw['guardring'] = 'dnwell' if mode in ('dnwell', 'unified_dnwell') else 'ordinary'
     source = (

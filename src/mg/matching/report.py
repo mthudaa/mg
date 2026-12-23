@@ -89,7 +89,7 @@ def build_report(
         "schema": "mg.matching/1",
         "cell": cell,
         "floorplan": metrics.get("floorplan"),
-        "local_axes_um": metrics.get("optimization_local_axes"),
+        "local_axes_um": metrics.get("optimization_local_axes") or metrics.get("symmetry_local_axes"),
         "bands": metrics.get("floorplan_bands"),
         "groups": groups,
         "symmetry": {

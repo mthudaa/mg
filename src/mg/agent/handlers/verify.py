@@ -198,6 +198,19 @@ def add_deep_discrepancy(r: Result, drc_signoff) -> None:
 def add_signoff_evidence(r: Result, profile, **sources) -> None:
     """Put :func:`signoff_evidence` into ``r`` and warn when the deck is not the default."""
     add_deep_discrepancy(r, sources.get("drc_signoff"))
+    magic = sources.get("drc_magic") or {}
+    engines = (sources.get("drc_signoff") or {}).get("results", [])
+    decks = magic.get("magic_decks") or next(
+        (item["magic_decks"] for item in engines if item.get("magic_decks")), None
+    )
+    if decks:
+        r.metrics["magic_decks"] = decks
+        if decks["installed"]["clean"] != decks["compatibility"]["clean"]:
+            r.issue(
+                "MAGIC_DECK_DISAGREEMENT",
+                "Installed Magic and the SKY130 resistor compatibility rule disagree",
+                hint="Inspect both reports in metrics.magic_decks before changing any resistor dimensions",
+            )
     evidence = signoff_evidence(profile, **sources)
     r.metrics.update({"compatibility_patches": evidence["compatibility_patches"]})
     dc = evidence["deck_config"]

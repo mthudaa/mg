@@ -114,7 +114,7 @@ def expand_cap_multipliers(text, profile):
         if len(re.findall(r"\bm\s*=", line, re.I)) != 1 or not positive_integer(count):
             raise ValueError(f"{tokens[0]}: expected one positive integer capacitor m")
         # Preserve all other tokens and keep the original name on the first unit.
-        rest = line[len(tokens[0]):]
+        rest = line[len(tokens[0]) :]
         rest = re.sub(r"\s+m\s*=\s*[0-9]+(?=\s|$)", "", rest, flags=re.I)
         if re.search(r"\bm\s*=", rest, re.I):
             raise ValueError(f"{tokens[0]}: malformed capacitor multiplier")
@@ -133,106 +133,141 @@ def expand_cap_multipliers(text, profile):
     return "\n".join(result) + "\n" if changed else text
 
 
-def check_netlist(text: str, profile) -> Dict[str, Any]:
-    """Run every check. Returns ``{"issues": [...], "metrics": {...}, "devices": [...]}``."""
-    issues: List[Dict[str, Any]] = []
+_SKIP = object()  # an element line that never becomes a device
 
-    def add(code, msg, sev="error", hint=None, **kw):
+
+class _NetlistChecker:
+    """One pass over a flat ``.subckt``. Each ``_check_*`` step appends to ``issues``."""
+
+    def __init__(self, profile):
+        self.profile = profile
+        self.issues: List[Dict[str, Any]] = []
+        self.devices: List[Dict[str, Any]] = []
+        self.lumped: Dict[str, int] = defaultdict(int)
+        self.alias_counts: Dict[str, int] = defaultdict(int)
+        self.net_terms: Dict[str, List[str]] = defaultdict(list)
+        self.net_roles = defaultdict(list)
+        self.net_labels: Dict[str, str] = {}
+        self.unitless = "unitless" in (profile.data.get("units", "") or "")
+        self.scale_m: Optional[float] = None
+        conv = profile.conventions
+        self.fingers = conv.get("fingers", "nf")
+        self.grounds = {n.upper() for n in conv.get("ground_names", ["VSS", "GND", "0"])}
+        self.supplies = {n.upper() for n in conv.get("supply_names", ["VDD"])}
+
+    def add(self, code, msg, sev="error", hint=None, **kw):
         d = {"code": code, "severity": sev, "message": msg}
         if hint:
             d["hint"] = hint
         d.update({k: v for k, v in kw.items() if v is not None})
-        issues.append(d)
+        self.issues.append(d)
 
-    try:
-        text = expand_cap_multipliers(text, profile)
-    except ValueError as exc:
-        add("CAP_MULTIPLIER", str(exc))
-    lines = _logical_lines(text)
-    subckts = [line_text for line_text in lines if line_text.lower().startswith(".subckt")]
-    if not subckts:
-        add(
-            "NO_SUBCKT",
-            "no .subckt definition",
-            hint="wrap the circuit in .subckt <name> <ports...> ... .ends",
-        )
-        return {"issues": issues, "metrics": {}, "devices": []}
-    if len(subckts) > 1:
-        add(
-            "MULTIPLE_SUBCKT",
-            f"{len(subckts)} .subckt blocks; MG lays out one "
-            "flat subcircuit (nested .subckt are parsed but not flattened)",
-            hint="flatten the hierarchy into one .subckt",
-        )
-    head = subckts[0].split()
-    cell = head[1] if len(head) > 1 else "?"
-    ports = [p for p in head[2:] if "=" not in p]
-    unitless = "unitless" in (profile.data.get("units", "") or "")
-    conv = profile.conventions
-    grounds = {n.upper() for n in conv.get("ground_names", ["VSS", "GND", "0"])}
-    supplies = {n.upper() for n in conv.get("supply_names", ["VDD"])}
+    def read_scale(self, lines):
+        """``.option scale=<s>`` makes unitless lengths multiples of s metres.
 
-    # ``.option scale=<s>`` (Magic extraction writes scale=5n and bare w=164 l=200)
-    # makes unitless lengths multiples of s metres, so they are not unit mistakes
-    scale_m: Optional[float] = None
-    for line_text in lines:
-        if line_text.lower().startswith(".option"):
-            for t in line_text.split()[1:]:
-                k, _, v = t.partition("=")
-                if k.lower() == "scale" and _VAL.match(v.strip()):
-                    scale_m, _ = _length_um(v, False)
-                    scale_m = scale_m / 1e6 if scale_m is not None else None
+        Magic extraction writes scale=5n and bare w=164 l=200, which are then
+        not unit mistakes.
+        """
+        for line in lines:
+            if line.lower().startswith(".option"):
+                for t in line.split()[1:]:
+                    k, _, v = t.partition("=")
+                    if k.lower() == "scale" and _VAL.match(v.strip()):
+                        scale_um, _ = _length_um(v, False)
+                        self.scale_m = scale_um / 1e6 if scale_um is not None else None
 
-    devices: List[Dict[str, Any]] = []
-    lumped: Dict[str, int] = defaultdict(int)
-    alias_counts: Dict[str, int] = defaultdict(int)
-    in_body = False
-    net_terms: Dict[str, List[str]] = defaultdict(list)
-    net_roles = defaultdict(list)
-    net_labels = {}
-    for line in lines:
-        low = line.lower()
-        if low.startswith(".subckt"):
-            in_body = True
-            continue
-        if low.startswith(".ends"):
-            in_body = False
-            continue
-        if low.startswith(".param"):
-            add(
-                "PARAM_UNSUPPORTED",
-                ".param is not expanded by the layout flow; write literal values",
-                sev="warning",
-            )
-            continue
-        if line.startswith(".") or not in_body:
-            continue
+    def read_body(self, lines):
+        in_body = False
+        for line in lines:
+            low = line.lower()
+            if low.startswith((".subckt", ".ends")):
+                in_body = low.startswith(".subckt")
+            elif low.startswith(".param"):
+                self.add(
+                    "PARAM_UNSUPPORTED",
+                    ".param is not expanded by the layout flow; write literal values",
+                    sev="warning",
+                )
+            elif in_body and not line.startswith("."):
+                self.read_element(line)
+
+    def read_element(self, line):
         toks = line.split()
         name = toks[0]
         letter = name[0].upper()
-        pre = [t for t in toks[1:] if "=" not in t]
-        prm = _params(toks[1:])
+        fields = self._split_fields(name, letter, toks[1:])
+        if fields is _SKIP:
+            return
+        nodes, model, prm = fields
+        spec, alias = self._resolve_model(name, letter, model)
+        dev = {
+            "name": name,
+            "model": model,
+            "nodes": nodes,
+            "kind": spec.kind if spec else None,
+            "layout": bool(spec and spec.layout and alias is None),
+            "params": prm,
+        }
+        if alias is not None:
+            dev["alias_of"] = alias["device"]
+        self.devices.append(dev)
+        for i, n in enumerate(nodes):
+            term = spec.terminals[i] if spec and i < len(spec.terminals) else f"pin{i + 1}"
+            canonical = n.upper()
+            self.net_labels.setdefault(canonical, n)
+            self.net_terms[canonical].append(f"{name}.{term}")
+            self.net_roles[canonical].append((spec.kind if spec else None, term))
+        if spec is None:
+            self._report_unknown_model(name, letter, model, nodes)
+            return
+        if not spec.layout and alias is None:
+            self.add(
+                "LAYOUT_UNSUPPORTED",
+                f"{name}: {model} can be simulated but the "
+                f"layout engine cannot draw it ({spec.note or 'not supported'})",
+                sev="warning",
+                device=name,
+                hint="layout devices: " + ", ".join(self.profile.models(layout_only=True)),
+            )
+        self._check_terminal_count(name, model, nodes, spec)
+        if spec.kind == "bjt":
+            self._check_bjt(name, letter, nodes, prm, spec)
+        elif spec.kind in ("nmos", "pmos"):
+            if letter == "M" and alias is None:
+                self.add(
+                    "INSTANCE_PREFIX",
+                    f"{name}: write MOSFETs as X{name} (subcircuit instance) for {self.profile.name}",
+                    sev="warning",
+                    device=name,
+                )
+            if self._check_mos_counts(name, model, prm):
+                self._check_mos_size(name, model, prm, spec)
+                self._check_mos_body(name, nodes, spec)
+
+    def _split_fields(self, name, letter, tail):
+        """Return (nodes, model, parameters) of one element, or ``_SKIP``."""
+        pre = [t for t in tail if "=" not in t]
+        prm = _params(tail)
         if letter in ("X", "Q"):
-            pre, prm = _instance_fields(toks[1:])
+            pre, prm = _instance_fields(tail)
         if letter == "M":
-            nodes, model = pre[:4], (pre[4] if len(pre) > 4 else "")
-        elif letter == "Q":
-            nodes, model = pre[:-1], (pre[-1] if pre else "")
-            add(
+            return pre[:4], (pre[4] if len(pre) > 4 else ""), prm
+        model = pre[-1] if pre else ""
+        if letter == "Q":
+            spec = self.profile.device(model)
+            self.add(
                 "BJT_NOT_SUBCKT",
-                f"{name}: BJTs in {profile.name} are subcircuits",
+                f"{name}: BJTs in {self.profile.name} are subcircuits",
                 hint=f"rename to X{name} and keep the node order "
-                f"{' '.join(profile.device(model).terminals) if profile.device(model) else 'c b e'}",
+                f"{' '.join(spec.terminals) if spec else 'c b e'}",
                 device=name,
             )
-        elif letter in ("R", "C") and len(pre) >= 3 and _VAL.match(pre[-1]):
+        elif letter in ("R", "C") and len(pre) >= 3 and _VAL.match(model):
             # a lumped value (e.g. an extracted parasitic ``C0 a b 0.15f``), not a model
-            lumped[letter] += 1
-            continue
-        elif letter in ("X", "R", "C"):
-            nodes, model = pre[:-1], (pre[-1] if pre else "")
-        else:
-            add(
+            self.lumped[letter] += 1
+            return _SKIP
+        elif letter not in ("X", "R", "C"):
+            self.add(
                 "UNSUPPORTED_ELEMENT",
                 f"{name}: element type {letter!r} is not laid out by MG",
                 sev="warning",
@@ -244,214 +279,244 @@ def check_netlist(text: str, profile) -> Dict[str, Any]:
                     else "Keep testbench elements outside the layout subcircuit."
                 ),
             )
-            continue
-        spec = profile.device(model)
-        alias = None
-        if spec is None:
-            # extraction-form names (e.g. nfet_05v0 from Magic) that the PDK
-            # simulation library wraps around a catalogue device
-            alias = profile.model_alias(model)
-            if alias is not None:
-                spec = profile.device(alias["device"])
-        dev = {
-            "name": name,
-            "model": model,
-            "nodes": nodes,
-            "kind": spec.kind if spec else None,
-            "layout": bool(spec and spec.layout and alias is None),
-            "params": prm,
-        }
-        if alias is not None:
-            dev["alias_of"] = alias["device"]
-            alias_counts[model] += 1
-            if alias.get("sim") == "subckt" and letter != "X":
-                add(
-                    "ALIAS_REQUIRES_SUBCKT",
-                    f"{name}: {model} is a subcircuit wrapper "
-                    f"in {profile.name}; the instance must start with X",
-                    hint=f"rename to X{name}",
-                    device=name,
-                )
-        devices.append(dev)
-        for i, n in enumerate(nodes):
-            term = spec.terminals[i] if spec and i < len(spec.terminals) else f"pin{i + 1}"
-            canonical = n.upper()
-            net_labels.setdefault(canonical, n)
-            net_terms[canonical].append(f"{name}.{term}")
-            net_roles[canonical].append((spec.kind if spec else None, term))
-        if spec is None:
-            add(
-                "UNKNOWN_MODEL",
-                f"{name}: model {model!r} is not a {profile.name} device",
-                hint="known models: " + ", ".join(profile.devices),
+            return _SKIP
+        return pre[:-1], model, prm
+
+    def _resolve_model(self, name, letter, model):
+        """Return (device spec, alias) from the catalogue.
+
+        Aliases are extraction-form names (e.g. nfet_05v0 from Magic) that the
+        PDK simulation library wraps around a catalogue device.
+        """
+        spec = self.profile.device(model)
+        alias = self.profile.model_alias(model) if spec is None else None
+        if alias is None:
+            return spec, None
+        self.alias_counts[model] += 1
+        if alias.get("sim") == "subckt" and letter != "X":
+            self.add(
+                "ALIAS_REQUIRES_SUBCKT",
+                f"{name}: {model} is a subcircuit wrapper "
+                f"in {self.profile.name}; the instance must start with X",
+                hint=f"rename to X{name}",
                 device=name,
             )
-            if letter == "X" and len(nodes) > 0 and model.lower().startswith(("x", "sub")):
-                add(
-                    "NESTED_INSTANCE",
-                    f"{name}: instance of a subcircuit; hierarchy is not flattened",
+        return self.profile.device(alias["device"]), alias
+
+    def _report_unknown_model(self, name, letter, model, nodes):
+        self.add(
+            "UNKNOWN_MODEL",
+            f"{name}: model {model!r} is not a {self.profile.name} device",
+            hint="known models: " + ", ".join(self.profile.devices),
+            device=name,
+        )
+        if letter == "X" and nodes and model.lower().startswith(("x", "sub")):
+            self.add(
+                "NESTED_INSTANCE",
+                f"{name}: instance of a subcircuit; hierarchy is not flattened",
+                device=name,
+            )
+
+    def _check_terminal_count(self, name, model, nodes, spec):
+        want = spec.terminals
+        if len(nodes) == len(want):
+            return
+        if len(nodes) == len(want) - 1 and want[-1] == "body":
+            # a passive written without its bulk: the substrate is implied
+            self.add(
+                "TERMINAL_COUNT",
+                f"{name}: {model} written with {len(nodes)} of its "
+                f"{len(want)} terminals; the body is taken as the substrate",
+                sev="warning",
+                hint=f"write all of: {' '.join(want)} (body on ground)",
+                device=name,
+            )
+        else:
+            self.add(
+                "TERMINAL_COUNT",
+                f"{name}: {model} has {len(want)} terminals ({' '.join(want)}), the line gives {len(nodes)}",
+                device=name,
+            )
+
+    def _check_bjt(self, name, letter, nodes, prm, spec):
+        issue = _bjt_multiplicity_error(prm) if spec.fixed_cell else None
+        if issue:
+            self.add(
+                "BJT_MULTIPLICITY",
+                f"{name}: {issue}",
+                device=name,
+                hint="use literal par=1 and explicit unit BJT instances",
+            )
+        if letter != "X":
+            return
+        for term, net in zip(spec.terminals, nodes):
+            if term in spec.substrate_terminals and net.upper() not in self.grounds:
+                self.add(
+                    "SUBSTRATE_TERMINAL",
+                    f"{name}: terminal {term} is the substrate and must be on ground, not {net}",
                     device=name,
                 )
-            continue
-        if not spec.layout and alias is None:
-            add(
-                "LAYOUT_UNSUPPORTED",
-                f"{name}: {model} can be simulated but the "
-                f"layout engine cannot draw it ({spec.note or 'not supported'})",
+
+    def _check_mos_counts(self, name, model, prm):
+        """Check gate count and multiplicity. Sizes are not meaningful without them."""
+        fingers = self.fingers
+        wrong_key = "nf" if fingers == "ng" else "ng"
+        if wrong_key in prm or not positive_integer(prm.get(fingers, "1")):
+            self.add(
+                "FINGER_COUNT",
+                f"{name}: {model} requires a positive integer {fingers} for the gate count",
+                device=name,
+                hint=f"use {fingers}=1 or a larger integer",
+            )
+            return False
+        if not positive_integer(prm.get("m", "1")):
+            self.add("MOS_MULTIPLICITY", f"{name}: m must be a positive integer", device=name)
+            return False
+        return True
+
+    def _check_mos_size(self, name, model, prm, spec):
+        fingers = self.fingers
+        for key, lo, hi in (("w", spec.w_min_um, spec.w_max_um), ("l", spec.l_min_um, spec.l_max_um)):
+            val = self._size_um(name, key, prm.get(key))
+            if val is None:
+                continue
+            label = key.upper()
+            if key == "w":
+                # SPICE W is the total width; the limits are per finger
+                val /= float(prm.get(fingers, "1"))
+                if prm.get(fingers) not in (None, "1"):
+                    label += f"/{fingers}"
+            issue = dimension_issue(label, val, lo, hi, self.profile.manufacturing_grid_um)
+            if issue:
+                code, reason = issue
+                self.add(
+                    code,
+                    f"{name} ({model}): {reason}",
+                    device=name,
+                    hint=f"check W/{fingers} and L against {self.profile.name} model and grid",
+                )
+        if prm.get("m") not in (None, "1"):
+            self.add(
+                "MULTIPLIER",
+                f"{name}: m={prm['m']}; prefer {fingers}=N (fingers) for matching and compactness",
+                sev="info",
+                device=name,
+            )
+
+    def _size_um(self, name, key, raw):
+        """Read one dimension in microns. None means it was reported and cannot be checked."""
+        key = key.upper()
+        if raw is None:
+            self.add("SIZE_MISSING", f"{name}: no {key}=", device=name)
+            return None
+        val, had_unit = _length_um(raw, self.unitless)
+        if val is None:
+            self.add("SIZE_UNPARSED", f"{name}: cannot read {key}={raw}", device=name)
+            return None
+        if self.unitless:
+            if not had_unit:
+                return val
+            self.add(
+                "UNIT_SUFFIX",
+                f"{name}: {key}={raw} — {self.profile.name} sizes are unitless microns",
+                hint=f"write {key}={raw.rstrip('uU')}",
+                device=name,
+            )
+            return float(_VAL.match(raw).group(1))
+        if had_unit:
+            return val
+        if self.scale_m is not None:
+            return float(_VAL.match(raw.strip()).group(1)) * self.scale_m * 1e6
+        self.add(
+            "UNIT_MISSING",
+            f"{name}: {key}={raw} has no unit and means {raw} m",
+            hint=f"write {key}={raw}u",
+            device=name,
+        )
+        return None
+
+    def _check_mos_body(self, name, nodes, spec):
+        if len(nodes) != 4:
+            return
+        body = nodes[3].upper()
+        if spec.body_net == "ground" and body not in self.grounds:
+            self.add(
+                "BODY_TIE",
+                f"{name}: NMOS body on {nodes[3]}, not ground ({'/'.join(sorted(self.grounds))})",
                 sev="warning",
                 device=name,
-                hint="layout devices: " + ", ".join(profile.models(layout_only=True)),
+                hint="Independent NMOS bulk needs an isolated P-well and a supported "
+                "deep N-well. Check junction bias throughout the operating range.",
             )
-        if len(nodes) != len(spec.terminals):
-            if len(nodes) == len(spec.terminals) - 1 and spec.terminals[-1] == "body":
-                # a passive written without its bulk: the substrate is implied
-                add(
-                    "TERMINAL_COUNT",
-                    f"{name}: {model} written with {len(nodes)} of its "
-                    f"{len(spec.terminals)} terminals; the body is taken as the substrate",
-                    sev="warning",
-                    hint=f"write all of: {' '.join(spec.terminals)} (body on ground)",
-                    device=name,
-                )
-            else:
-                add(
-                    "TERMINAL_COUNT",
-                    f"{name}: {model} has {len(spec.terminals)} terminals "
-                    f"({' '.join(spec.terminals)}), the line gives {len(nodes)}",
-                    device=name,
-                )
-        if spec.kind == "bjt" and spec.fixed_cell:
-            issue = _bjt_multiplicity_error(prm)
-            if issue:
-                add(
-                    "BJT_MULTIPLICITY",
-                    f"{name}: {issue}",
-                    device=name,
-                    hint="use literal par=1 and explicit unit BJT instances",
-                )
-        if spec.kind in ("nmos", "pmos"):
-            if letter == "M" and alias is None:
-                add(
-                    "INSTANCE_PREFIX",
-                    f"{name}: write MOSFETs as X{name} (subcircuit instance) for {profile.name}",
-                    sev="warning",
-                    device=name,
-                )
-            fingers = conv.get("fingers", "nf")
-            wrong_key = "nf" if fingers == "ng" else "ng"
-            if wrong_key in prm or not positive_integer(prm.get(fingers, "1")):
-                add(
-                    "FINGER_COUNT",
-                    f"{name}: {model} requires a positive integer {fingers} for the gate count",
-                    device=name,
-                    hint=f"use {fingers}=1 or a larger integer",
-                )
-                continue
-            if not positive_integer(prm.get("m", "1")):
-                add("MOS_MULTIPLICITY", f"{name}: m must be a positive integer", device=name)
-                continue
-            for key, lo, hi in (("w", spec.w_min_um, spec.w_max_um), ("l", spec.l_min_um, spec.l_max_um)):
-                raw = prm.get(key)
-                if raw is None:
-                    add("SIZE_MISSING", f"{name}: no {key.upper()}=", device=name)
-                    continue
-                val, had_unit = _length_um(raw, unitless)
-                if val is not None and scale_m is not None and not unitless and not had_unit:
-                    val = float(_VAL.match(raw.strip()).group(1)) * scale_m * 1e6
-                    had_unit = True
-                if val is None:
-                    add("SIZE_UNPARSED", f"{name}: cannot read {key.upper()}={raw}", device=name)
-                    continue
-                if unitless and had_unit:
-                    add(
-                        "UNIT_SUFFIX",
-                        f"{name}: {key.upper()}={raw} — {profile.name} sizes are unitless microns",
-                        hint=f"write {key.upper()}={raw.rstrip('uU')}",
-                        device=name,
-                    )
-                    val = float(_VAL.match(raw).group(1))
-                elif not unitless and not had_unit:
-                    add(
-                        "UNIT_MISSING",
-                        f"{name}: {key.upper()}={raw} has no unit and means {raw} m",
-                        hint=f"write {key.upper()}={raw}u",
-                        device=name,
-                    )
-                    continue
-                if key == "w":
-                    # SPICE W is the total width; the limits are per finger
-                    val /= float(prm.get(fingers, "1"))
-                label = f"{key.upper()}" + (
-                    f"/{fingers}" if key == "w" and prm.get(fingers) not in (None, "1") else ""
-                )
-                issue = dimension_issue(label, val, lo, hi, profile.manufacturing_grid_um)
-                if issue:
-                    code, reason = issue
-                    add(code, f"{name} ({model}): {reason}", device=name,
-                        hint=f"check W/{fingers} and L against {profile.name} model and grid")
-            if prm.get("m") not in (None, "1"):
-                add(
-                    "MULTIPLIER",
-                    f"{name}: m={prm['m']}; prefer {fingers}=N (fingers) for matching and compactness",
-                    sev="info",
-                    device=name,
-                )
-            if len(nodes) == 4:
-                body = nodes[3].upper()
-                want = spec.body_net
-                if want == "ground" and body not in grounds:
-                    add(
-                        "BODY_TIE",
-                        f"{name}: NMOS body on {nodes[3]}, not ground ({'/'.join(sorted(grounds))})",
-                        sev="warning",
-                        device=name,
-                        hint="Independent NMOS bulk needs an isolated P-well and a supported "
-                        "deep N-well. Check junction bias throughout the operating range.",
-                    )
-                if want == "supply" and body not in supplies:
-                    add(
-                        "BODY_TIE",
-                        f"{name}: PMOS body on {nodes[3]}, not the supply ({'/'.join(sorted(supplies))})",
-                        sev="warning",
-                        device=name,
-                        hint="Hybrid routes an independent N-well tap to this terminal. "
-                        "Check junction bias throughout the operating range.",
-                    )
-        if spec.kind == "bjt" and letter == "X":
-            sub = [t for t, n in zip(spec.terminals, nodes) if t in spec.substrate_terminals]
-            for t in sub:
-                n = nodes[spec.terminals.index(t)]
-                if n.upper() not in grounds:
-                    add(
-                        "SUBSTRATE_TERMINAL",
-                        f"{name}: terminal {t} is the substrate and must be on ground, not {n}",
-                        device=name,
-                    )
+        if spec.body_net == "supply" and body not in self.supplies:
+            self.add(
+                "BODY_TIE",
+                f"{name}: PMOS body on {nodes[3]}, not the supply ({'/'.join(sorted(self.supplies))})",
+                sev="warning",
+                device=name,
+                hint="Hybrid routes an independent N-well tap to this terminal. "
+                "Check junction bias throughout the operating range.",
+            )
 
-    _report_model_usage(profile, lumped, alias_counts, add)
-    _check_connectivity(ports, net_terms, net_roles, net_labels, add)
-    _check_passive_layout(profile, devices, unitless, add)
-    metrics = _netlist_metrics(cell, ports, devices, net_terms, grounds | supplies)
-    if any(i["code"] == "UNSUPPORTED_ELEMENT" for i in issues):
-        metrics["layout_supported"] = False
-    candidates = _passive_candidates(devices, unitless)
-    if candidates:
-        metrics["passive_matching_candidates"] = candidates
-    if not any(issue["severity"] == "error" for issue in issues):
-        from mg.centroid import candidates as centroid_candidates
+    def metrics(self, cell, ports):
+        """Netlist metrics plus the optional sections that apply to this circuit."""
+        out = _netlist_metrics(cell, ports, self.devices, self.net_terms, self.grounds | self.supplies)
+        if any(i["code"] == "UNSUPPORTED_ELEMENT" for i in self.issues):
+            out["layout_supported"] = False
+        candidates = _passive_candidates(self.devices, self.unitless)
+        if candidates:
+            out["passive_matching_candidates"] = candidates
+        if not any(issue["severity"] == "error" for issue in self.issues):
+            from mg.centroid import candidates as centroid_candidates
 
-        matches = centroid_candidates(devices, grounds, supplies, unitless)
-        if matches:
-            metrics["centroid_candidates"] = matches
-    if alias_counts:
-        metrics["extracted_model_aliases"] = {
-            m: {"device": profile.model_alias(m)["device"], "count": c}
-            for m, c in sorted(alias_counts.items())
-        }
-    if lumped:
-        metrics["lumped_elements"] = dict(sorted(lumped.items()))
-    _check_tested_ceiling(metrics, profile.tested_ceiling, add)
-    return {"issues": issues, "metrics": metrics, "devices": devices}
+            matches = centroid_candidates(self.devices, self.grounds, self.supplies, self.unitless)
+            if matches:
+                out["centroid_candidates"] = matches
+        if self.alias_counts:
+            out["extracted_model_aliases"] = {
+                m: {"device": self.profile.model_alias(m)["device"], "count": c}
+                for m, c in sorted(self.alias_counts.items())
+            }
+        if self.lumped:
+            out["lumped_elements"] = dict(sorted(self.lumped.items()))
+        return out
+
+
+def check_netlist(text: str, profile) -> Dict[str, Any]:
+    """Run every check. Returns ``{"issues": [...], "metrics": {...}, "devices": [...]}``."""
+    check = _NetlistChecker(profile)
+    try:
+        text = expand_cap_multipliers(text, profile)
+    except ValueError as exc:
+        check.add("CAP_MULTIPLIER", str(exc))
+    lines = _logical_lines(text)
+    subckts = [line for line in lines if line.lower().startswith(".subckt")]
+    if not subckts:
+        check.add(
+            "NO_SUBCKT",
+            "no .subckt definition",
+            hint="wrap the circuit in .subckt <name> <ports...> ... .ends",
+        )
+        return {"issues": check.issues, "metrics": {}, "devices": []}
+    if len(subckts) > 1:
+        check.add(
+            "MULTIPLE_SUBCKT",
+            f"{len(subckts)} .subckt blocks; MG lays out one "
+            "flat subcircuit (nested .subckt are parsed but not flattened)",
+            hint="flatten the hierarchy into one .subckt",
+        )
+    head = subckts[0].split()
+    cell = head[1] if len(head) > 1 else "?"
+    ports = [p for p in head[2:] if "=" not in p]
+    check.read_scale(lines)
+    check.read_body(lines)
+
+    _report_model_usage(profile, check.lumped, check.alias_counts, check.add)
+    _check_connectivity(ports, check.net_terms, check.net_roles, check.net_labels, check.add)
+    _check_passive_layout(profile, check.devices, check.unitless, check.add)
+    metrics = check.metrics(cell, ports)
+    _check_tested_ceiling(metrics, profile.tested_ceiling, check.add)
+    return {"issues": check.issues, "metrics": metrics, "devices": check.devices}
 
 
 def _report_model_usage(profile, lumped, alias_counts, add):
@@ -520,6 +585,33 @@ def _check_connectivity(ports, net_terms, net_roles, net_labels, add):
 
 def _check_passive_layout(profile, devices, unitless, add):
     """Apply the selected process limits to resistor and MIM plate dimensions."""
+    if profile.name == "sky130A":
+        from mg.sky_resistor import STOCK_MIN_UM
+
+        banks = defaultdict(list)
+        for d in devices:
+            if d["layout"] and d["model"].lower().startswith("sky130_fd_pr__res_xhigh_po_"):
+                length, _ = _length_um(d["params"].get("l", ""), unitless)
+                if length is not None and 0 < length < STOCK_MIN_UM - 1e-9:
+                    banks[d["model"], tuple(d["nodes"]), length].append(d["name"])
+        for (_, _, length), group in banks.items():
+            if length >= 0.50 - 1e-9:
+                add(
+                    "SKY_POLY_STOCK_LENGTH",
+                    f"{group[0]} ({len(group)} parallel units): L={length:g} um leaves "
+                    f"{length - 0.16:g} um of body, below the installed Magic 0.35 um rule.",
+                    sev="warning", device=group[0],
+                    hint="Review P+ poly.1a. Use L >= 0.51 um and recharacterize. For large 5p73 banks "
+                         "try netlist check --resistor-alternative.",
+                )
+                continue
+            add(
+                "SKY_POLY_LENGTH",
+                f"{group[0]} and its bank ({len(group)} units) are shorter than the PDK minimum: L={length:g} um",
+                sev="warning",
+                device=group[0],
+                hint="Use L >= 0.50 um and recharacterize the revised schematic.",
+            )
     # Use the same per-axis dimensions as the GF180 layout primitives.
     if profile.name == "gf180mcuD":
         from mg.passives import RES_MIN_WIDTH, HRES_MIN_WIDTH, CAP_MIN_SIZE, mim_model_stack

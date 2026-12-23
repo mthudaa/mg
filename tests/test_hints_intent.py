@@ -267,9 +267,9 @@ class Orient(unittest.TestCase):
 
     @unittest.skipUnless(HAVE_GLAYOUT, "gLayout needed")
     def test_a_member_of_a_shared_island_cannot_be_turned_alone(self):
-        # default deep n-well isolation puts XM1/XM2 in one shared island
+        # Explicit deep n-well isolation puts XM1/XM2 in one shared island
         with self.assertRaises(HintError) as cm:
-            _place_only(OTA, {"orient": {"XM2": "MX"}})
+            _place_only(OTA, {"orient": {"XM2": "MX"}}, with_dnwell=True)
         self.assertEqual(cm.exception.code, "HINT_ORIENT_UNSUPPORTED")
         self.assertEqual(cm.exception.ref, "orient.XM2")
 

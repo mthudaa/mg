@@ -21,8 +21,10 @@ def required(spec, profile):
 
 def partition(groups, weights, plans, vdd, vss):
     """Keep equal electrical levels together only inside one well domain."""
-    if not vdd or not vss:
-        raise ValueError("Independent body connections require named VDD and VSS pins")
+    # Only isolated NMOS wells require a separate high-side collar.
+    needs_collar = any(d["nodes"][3] != vss for d in groups.get("nmos", ()))
+    if not vss or (needs_collar and not vdd):
+        raise ValueError("Independent NMOS bodies require named VDD and VSS pins")
     domains = {}
     for kind, devices in groups.items():
         bodies = sorted(
@@ -42,6 +44,7 @@ def partition(groups, weights, plans, vdd, vss):
 
 def spacing(active, vss):
     """Reserve well clearance only between distinct guarded blocks."""
+
     def domain(row):
         return row.kind, row.items[0][0]["nodes"][3]
 
@@ -49,8 +52,10 @@ def spacing(active, vss):
     for i, (below, above) in enumerate(zip(active, active[1:]), 1):
         if above.edge in ("top", "inner"):
             continue
-        if any(k == "nmos" and net != vss for k, net in (domain(below), domain(above))):
-            gaps[i] = 6000
+        islands = sum(k == "nmos" and net != vss for k, net in (domain(below), domain(above)))
+        if islands:
+            # Adjacent isolated banks each have their own outer substrate tap.
+            gaps[i] = 10000 if islands == 2 else 6000
         elif domain(below) != domain(above) and below.kind == above.kind:
             gaps[i] = 3000
     return gaps
@@ -84,8 +89,17 @@ def surround(a, ring, net, vdd, vss, connect):
     a.rings[-1]["scope"] = "bias"
     tap = connect(vss, outer, ring.center().y, perimeter=True)
     a.rings[-1]["scope"] = "substrate"
-    a.islands.append(dict(body=net, pwell_nm=bounds(opening), deep_nm=bounds(deep),
-                          bias=vdd, substrate=vss, collar_nm=bounds(collar), outer_nm=bounds(outer)))
+    a.islands.append(
+        dict(
+            body=net,
+            pwell_nm=bounds(opening),
+            deep_nm=bounds(deep),
+            bias=vdd,
+            substrate=vss,
+            collar_nm=bounds(collar),
+            outer_nm=bounds(outer),
+        )
+    )
     return tap
 
 
@@ -95,6 +109,7 @@ def verify(layout, cell, tech, isolation, guards, devices):
 
     def shapes(layer):
         return db.Region(cell.begin_shapes_rec(layout.layer(*layer))).merged()
+
     nwell, buried, pwell = db.Region(), db.Region(), db.Region()
     metal = shapes(tech.metals[1])
     contacted = shapes(tech.tap) & shapes(tech.contact) & metal
@@ -116,24 +131,37 @@ def verify(layout, cell, tech, isolation, guards, devices):
             nwell += db.Region(dn.enlarged(tech.well_collar_nm[-1])) - db.Region(pw)
         else:
             pwell.insert(pw)
-        for role, net, box in (("bias", info["bias"], "collar_nm"), ("substrate", info["substrate"], "outer_nm")):
-            if not any(g.get("scope") == role and g["net"] == net and g["bounds_nm"] == info[box] for g in guards):
+        for role, net, box in (
+            ("bias", info["bias"], "collar_nm"),
+            ("substrate", info["substrate"], "outer_nm"),
+        ):
+            if not any(
+                g.get("scope") == role and g["net"] == net and g["bounds_nm"] == info[box] for g in guards
+            ):
                 errors.append(f"Missing {role} contact for {info['body']}")
     if not (nwell ^ shapes(tech.nwell)).is_empty():
         errors.append("N-well mask differs from body domains")
     if tech.isolation_masks and not (buried ^ shapes(tech.isolation_masks[1])).is_empty():
         errors.append("Deep N-well mask differs from body domains")
-    if tech.isolation_masks and tech.isolation_masks[0] and not (pwell ^ shapes(tech.isolation_masks[0])).is_empty():
+    if (
+        tech.isolation_masks
+        and tech.isolation_masks[0]
+        and not (pwell ^ shapes(tech.isolation_masks[0])).is_empty()
+    ):
         errors.append("P-well mask differs from body domains")
     for uid, d in devices.items():
         if d["kind"] not in ("nmos", "pmos"):
             continue
         center = db.Point(*d["center_nm"])
         bulk = d["terminals"]["B"]
-        if not any(g["net"] == bulk and g.get("polarity") == d["kind"] and
-                   db.Box(*g["bounds_nm"]).contains(center) for g in rings):
+        if not any(
+            g["net"] == bulk and g.get("polarity") == d["kind"] and db.Box(*g["bounds_nm"]).contains(center)
+            for g in rings
+        ):
             errors.append(f"{uid} missing its own contacted body")
         if d["kind"] == "nmos" and bulk != isolation["substrate"]:
-            if not any(x["body"] == bulk and db.Box(*x["pwell_nm"]).contains(center) for x in isolation["islands"]):
+            if not any(
+                x["body"] == bulk and db.Box(*x["pwell_nm"]).contains(center) for x in isolation["islands"]
+            ):
                 errors.append(f"{uid} outside its assigned isolated P-well")
     return errors

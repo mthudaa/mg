@@ -102,6 +102,9 @@ class AnalysisTests(unittest.TestCase):
         # or the sw_stat_mismatch switch has regressed.
         self.assertGreater(stats["sigma"], 1e-6,
                            "Monte Carlo produced no spread — mismatch is gated off")
+        # the same seeds give the same samples
+        again = self._tb(sources={"a": 1.5}).monte_carlo("op", runs=6)
+        self.assertEqual(again.values("y"), mc.values("y"))
 
 
 def main():

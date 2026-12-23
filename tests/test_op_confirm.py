@@ -5,7 +5,8 @@ ngspice's plain `op` can return a false DC point on an extracted netlist, so
 disagreement (OP_UNCONFIRMED) or a ramp that never settles (OP_RAMP_UNSETTLED).
 
 Fast tests mock ngspice's output (GF180 PDK files are only needed to build the
-deck). The integration tests use a synthetic feedback fixture with sky130A devices.
+deck). The slow regression uses the real LDO source / PEX pair under
+tests/netlists/sky130 and is skipped without ngspice and sky130A.
 """
 import json
 import shutil
@@ -25,7 +26,7 @@ TB = analysis.Testbench
 
 ROOT = Path(__file__).resolve().parent.parent
 OTA = ROOT / "tests" / "netlists" / "ota_5t.spice"
-SKY = ROOT / "tests" / "fixtures" / "ldo"
+SKY = ROOT / "tests" / "netlists" / "sky130"
 GF = pdk_profile.resolve("gf180mcuD")
 S130 = pdk_profile.resolve("sky130A")
 
@@ -202,7 +203,7 @@ def test_handler_incomplete_ramp_is_partial_never_confirmed(supplies):
         assert "VDD" in issue["message"]
 
 
-# -- slow regression: synthetic feedback port orders -------------------------------------
+# -- slow regression: the real LDO pair -------------------------------------
 
 LDO_ARGS = dict(pdk="sky130A", analysis="op", temp=-40,
                 supplies={"VDD": 1.98, "VREF": 1.2, "VSS": 0}, probes=["VOUT", "i(Vsupply0)"])
@@ -216,18 +217,34 @@ def _ldo(netlist, **extra):
 
 
 @needs_sky
-@pytest.mark.parametrize("netlist", ["source.spice", "reordered.spice"])
-def test_feedback_fixture_op_is_confirmed(netlist):
-    result = _ldo(netlist, post_layout=netlist == "reordered.spice")
-    assert result.status == "PASS" and result.metrics["op_confirmed"] is True
-    assert result.metrics["op"]["VOUT"] == pytest.approx(1.2, abs=1e-3)
-    assert result.metrics["ramp"]["VOUT"] == pytest.approx(1.2, abs=1e-3)
+def test_ldo_pex_false_op_is_flagged_with_the_true_ramp_point():
+    r = _ldo("ldo_v12_pex.spice", post_layout=True)
+    # Some ngspice builds converge directly to the ramp solution. Require
+    # independent ramp evidence in both cases and reject any third point.
+    assert r.metrics["ramp"]["VOUT"] == pytest.approx(1.2033, abs=1e-3)
+    if r.metrics["op"]["VOUT"] == pytest.approx(1.2033, abs=1e-3):
+        assert r.status == "PASS" and r.metrics["op_confirmed"] is True
+        assert not any(i["code"] == "OP_UNCONFIRMED" for i in r.issues)
+        return
+    assert r.status == "FAIL"
+    assert any(i["code"] == "OP_UNCONFIRMED" for i in r.issues)
+    assert r.metrics["op_confirmed"] is False
+    assert r.metrics["op"]["VOUT"] == pytest.approx(1.979, abs=0.01)      # the false point
 
 
-def test_fixture_provenance_is_explicit():
-    for name in ("source.spice", "reordered.spice"):
-        assert (SKY / name).read_text().startswith("* Synthetic")
+@needs_sky
+def test_ldo_source_op_is_confirmed():
+    r = _ldo("ldo_v12_source.spice")
+    assert r.status == "PASS" and r.metrics["op_confirmed"] is True
+    assert r.metrics["op"]["VOUT"] == pytest.approx(1.2033, abs=1e-3)
 
+
+def test_provenance_fixture_headers():
+    for name in ("ldo_v12_source.spice", "ldo_v12_pex.spice"):
+        assert (SKY / name).read_text().startswith("* PROVENANCE")
+
+
+# -- measure.* and PEX provenance ------------------------------------------
 
 def test_measure_confirm_helper_reports_without_changing_values():
     from mg import measure

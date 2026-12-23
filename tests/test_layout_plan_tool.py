@@ -67,7 +67,14 @@ class LayoutPlan(unittest.TestCase):
             self.assertTrue(os.path.isfile(env["artifacts"][key]), key)
         snap = json.load(open(env["artifacts"]["layout_json"]))
         self.assertEqual(set(snap["devices"]), {"XM1", "XM2", "XM3", "XM4", "XM5"})
-        self.assertLess(env["elapsed_s"], 10.0)       # placement only: no routing, no sign-off
+        # Placement only. Check the stages that ran, since wall time depends on machine load.
+        with open(env["artifacts"]["log"]) as fh:
+            log = fh.read()
+        self.assertIn("[PLACEMENT]", log)
+        for stage in ("[ROUTER]", "[DRC]", "[LVS]", "[SIGNOFF]"):
+            self.assertNotIn(stage, log)
+        run_dir = os.path.dirname(env["artifacts"]["log"])
+        self.assertEqual([f for f in os.listdir(run_dir) if f.endswith((".gds", ".lvs.out"))], [])
         self.assertNotIn("drc_magic", m)
 
     def test_plan_reports_the_hint_keys_used(self):

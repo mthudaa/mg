@@ -73,7 +73,7 @@ def _isolation_option():
     return S(
         "Hybrid complementary MOS cores support dnwell or unified_dnwell on GF180MCU-D, "
         "SKY130A and SG13G2. Use auto for ordinary Hybrid wells. SG13CMOS5L forbids "
-        "deep wells. GF180 DesignContext defaults to dnwell.",
+        "deep wells. Default off for blanket deep N-wells. Auto retains required device isolation.",
         enum=["dnwell", "unified_dnwell", "auto"],
     )
 
@@ -154,6 +154,10 @@ def FILE_OR_OBJ(desc: str) -> Dict[str, Any]:
     }
 
 
+_COMPONENTS = FILE_OR_OBJ(
+    "Generated component manifest (device.json or inductor.json) or a map of SPICE cell names to manifests. "
+    "Use X instances and the generated pin order. See docs/guides/components.md."
+)
 _PDK = S(
     "PDK variant or family: gf180mcuD (default), gf180, sky130A, sky130, ihp-sg13g2 (sg13g2), ihp-sg13cmos5l (sg13cmos). "
     "Use explicit selection for shared IHP models. See pdk info for the routed device list."
@@ -168,7 +172,7 @@ _PDK_PATH = S(
 _HINTS_DOC = (
     "Placement hints (JSON). Accepts reusable interactive revisions from layout.edit. "
     "Conventional flat layout defaults to DesignContext. With top and no overrides the default is Unified hybrid. "
-    "routing_style=hybrid accepts target_aspect_ratio, passive_placement.allowed_regions and groups "
+    "routing_style=hybrid accepts manual_row_width_nm and unit_centers_nm with explicit placement_order, target_aspect_ratio, passive_placement.allowed_regions and groups "
     "(members, region, matching, and optional rows and cols for a capacitor centroid). Set resistor_matching to auto (default), series (require a "
     "compatible tapped resistor string), matched (replace resistors with two parallel two-unit branches) or off. On GF180MCU-D, composition_pins maps every signal name to "
     "input, output or inout for explicit supply ports and Metal4 power landings. "
@@ -190,7 +194,8 @@ _HINTS_DOC = (
     "Routing intent (does not affect placement): nets {NET: {width: um (clamped up to the "
     "layer minimum, with a warning), via_cuts: n (n-cut array from PDK cut rules), "
     "layers: [met2, met3] (allowed routing layers), priority: n, spacing: extra um keep-out "
-    "from other nets, waypoints: [[x, y, layer?], ...] the net passes through in order}}; "
+    "from other nets, waypoints: [[x, y, layer?], ...] the net passes through in order, "
+    "lock_path: true to require straight grid segments and explicit via transitions between vertices}}; "
     "diff_pairs: [{p, n, axis: \"auto\"|{x: um}}] inside nets (reserved sub-key, not a net name; "
     "both nets route first, n mirrors p about the axis, falling back to independent routing with "
     "DIFF_PAIR_ASYMMETRIC; DIFF_PAIR_NOT_MIRRORED when the terminals are not mirror images; "
@@ -210,7 +215,7 @@ _HINTS_DOC = (
 
 _HIERARCHY = {
     "top": S(
-        "Select the top subcircuit (auto for a single root) and expand local hierarchy and numeric parameters before checking or layout. Unconstrained layout uses Unified connectivity placement."
+        "Select a top subcircuit (auto for one root). Expand local .include files, subcircuits and numeric parameters before checking, simulation or layout. Unconstrained layout uses Unified connectivity placement."
     ),
     "model_map": O("Explicit leaf model aliases to selected PDK devices or @nmos / @pmos. Requires top."),
     "spice_units": S(
@@ -329,7 +334,11 @@ TOOLS: List[Tool] = [
                 "config": FILE_OR_OBJ("Initial design routing JSON; saved to editable workspace design.json"),
                 "router": ROUTER("Initial RouterConfig overrides; overlay --config"),
                 "pdk": _PDK,
-                "netlist": S("SPICE file to copy in as generated_netlist.spice"),
+                "netlist": S(
+                    "SPICE file to copy in as generated_netlist.spice. With top, save the original sources and import the flattened design."
+                ),
+                **_HIERARCHY,
+                "components": _COMPONENTS,
                 "spec": FILE_OR_OBJ("Specification: {metric: {op, target, unit, tol}}"),
                 "prompt": S(
                     "Optional experiment metadata saved as prompt.txt. Circuit input comes from a supplied netlist."
@@ -362,7 +371,18 @@ TOOLS: List[Tool] = [
         "instance prefixes, floating nets, layout support per device, and "
         "complexity against the tested ceiling. No EDA tools needed.",
         _obj(
-            {**_HIERARCHY, "netlist": _NETLIST, "pdk": _PDK, "pdk_path": _PDK_PATH, "design": _DESIGN},
+            {
+                **_HIERARCHY,
+                "resistor_alternative": B(
+                    "Write a separate SKY130A parallel precision-resistor candidate and DC estimate "
+                    "when eligible. The original remains the reference."
+                ),
+                "components": _COMPONENTS,
+                "netlist": _NETLIST,
+                "pdk": _PDK,
+                "pdk_path": _PDK_PATH,
+                "design": _DESIGN,
+            },
             positional=["netlist"],
         ),
         "mg.agent.handlers.netlist:check",
@@ -377,6 +397,8 @@ TOOLS: List[Tool] = [
         "summaries; full data goes to CSV in the run directory.",
         _obj(
             {
+                **_HIERARCHY,
+                "components": _COMPONENTS,
                 "netlist": _NETLIST,
                 "pdk": _PDK,
                 "pdk_path": _PDK_PATH,
@@ -476,6 +498,10 @@ TOOLS: List[Tool] = [
                 "out": S("Output node"),
                 "inp": S("Non-inverting input node"),
                 "inn": S("Inverting input node (biased at the common mode)"),
+                "temp": N("Simulation temperature in degrees Celsius (default simulator temperature)"),
+                "target_vout": N("Optional output DC target in V, within 1 mV using explicit differential input trim"),
+                "trim_limit_uv": N("Maximum absolute INP minus INN offset in uV, required with target_vout"),
+                "finger_control": B("Also measure a separate GF180 schematic with W/nf and m*nf for comparison with PEX"),
                 "supplies": O("{node: volts}"),
                 "bias": O("Other DC nodes {node: volts}"),
                 "vcm": N("Input common mode (default VDD/2)"),
@@ -602,6 +628,26 @@ TOOLS: List[Tool] = [
         _obj(
             {
                 **_HIERARCHY,
+                "resistor_alternative": B(
+                    "Build and verify a separate SKY130A 5p73 resistor bank alternative. Requires an "
+                    "explicit flat netlist. Successful checks apply only to the revised circuit."
+                ),
+                "components": _COMPONENTS,
+                "component_slots": FILE_OR_OBJ(
+                    "Fixed RF assembly origins by instance including Xmg_core and clamps: [x_nm, y_nm, R0 or MX]"
+                ),
+                "optimize_area": B("Compare verified full RC layouts including horizontal resistor banks"),
+                "wide_rf_bus": B("SKY130A components only. Use 3 um M2 buses on spans of at least 50 um"),
+                "antenna_diodes": B(
+                    "GF180 with components: when a Metal5 winding violates the antenna rule at a gate, add the smallest "
+                    "sufficient N+/substrate diode to the schematic and layout. Off by default, since it loads the net."
+                ),
+                "physical_hierarchy": B(
+                    "Build and reuse physical subcircuits. Requires top and full RC extraction."
+                ),
+                "em_ports": O(
+                    "With physical_hierarchy, map openEMS port names to pairs of adjacent external terminals on a metal-only assembly."
+                ),
                 "netlist": _NETLIST,
                 "pdk": _PDK,
                 "pdk_path": _PDK_PATH,
@@ -651,7 +697,7 @@ TOOLS: List[Tool] = [
     Tool(
         "layout.optimize",
         "RC-first placement search with rerouting, verified full RC feedback, "
-        "with optional area objectives on gf180mcuD and sky130A. IHP explores native routing and diffusion sharing.",
+        "or verified area optimization. On IHP, area search compares rigid passive orientations.",
         _obj(
             {
                 "netlist": _NETLIST,
@@ -708,15 +754,12 @@ TOOLS: List[Tool] = [
                 "aspect_ratio_min": {
                     "type": "number",
                     "exclusiveMinimum": 0,
-                    "maximum": 1,
-                    "default": 0.5,
-                    "description": "Minimum floorplan width/height of a selectable candidate (default 0.5; the baseline is exempt)",
+                    "description": "Optional minimum candidate width/height (no default limit)",
                 },
                 "aspect_ratio_max": {
                     "type": "number",
-                    "minimum": 1,
-                    "default": 2.0,
-                    "description": "Maximum floorplan width/height of a selectable candidate (default 2.0)",
+                    "exclusiveMinimum": 0,
+                    "description": "Optional maximum candidate width/height (no default limit)",
                 },
                 "quality_weight": {
                     "type": "number",
@@ -934,7 +977,7 @@ TOOLS: List[Tool] = [
                     minimum=0,
                 ),
                 "placement_optimization": O(
-                    "Opt-in placement search: {objective:rc_first|area|area_rc, initial_pool_size:16, device_clustering:true, rotate_resistors:true, aspect_ratio_min:0.5, aspect_ratio_max:2.0, max_candidates:40, seed:0, max_proposals:400}"
+                    "Opt-in placement search: {objective:rc_first|area|area_rc, initial_pool_size:16, device_clustering:true, rotate_resistors:true, max_candidates:40, seed:0, max_proposals:400}"
                 ),
                 "wait_s": _WAIT,
             },
@@ -984,7 +1027,11 @@ TOOLS: List[Tool] = [
     Tool(
         "netlist.elaborate",
         "Flatten parameterized X hierarchy and map MOS leaves for the selected PDK, preserving device origins.",
-        _obj({**_HIERARCHY, "netlist": S("Local SPICE source"), "pdk": _PDK}, required=["netlist", "top"]),
+        _obj(
+            {**_HIERARCHY, "components": _COMPONENTS, "netlist": S("Local SPICE source"), "pdk": _PDK},
+            required=["netlist", "top"],
+            positional=["netlist"],
+        ),
         "mg.agent.handlers.netlist:elaborate",
         stage="netlist",
     ),
