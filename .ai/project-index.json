@@ -1169,7 +1169,7 @@
         "path": "tests/test_pair_routing.py"
       },
       {
-        "lines": 106,
+        "lines": 105,
         "path": "tests/test_passive_rotation_and_antenna.py"
       },
       {
